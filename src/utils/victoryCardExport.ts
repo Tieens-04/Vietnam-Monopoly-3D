@@ -16,6 +16,7 @@ export interface VictoryCardExportData {
     color: string;
     netWorthText: string;
     isWinner?: boolean;
+    titleLabel?: string;
   }>;
   awards: PostMatchAward[];
   seriesStandings: SeriesStandingEntry[];
@@ -282,12 +283,29 @@ export function renderVictoryCardCanvas(
     ctx.strokeStyle = '#FFFFFF';
     ctx.stroke();
 
-    // Player name
+    // Player name (+ optional equipped title)
     ctx.fillStyle = '#FFFFFF';
     ctx.font = `800 15px ${FONT_FAMILY}`;
-    const maxNameW = isChamp ? 200 : 255;
+    const hasTitle = Boolean(pl.titleLabel && pl.titleLabel.trim().length > 0);
+    const maxNameW = isChamp ? (hasTitle ? 132 : 200) : hasTitle ? 165 : 255;
     const displayName = truncateText(ctx, pl.name, maxNameW);
-    ctx.fillText(displayName, leftX + 88, rowY + 18);
+    const nameX = leftX + 88;
+    ctx.fillText(displayName, nameX, rowY + 18);
+
+    if (hasTitle && pl.titleLabel) {
+      const nameW = ctx.measureText(displayName).width;
+      const titleX = nameX + nameW + 8;
+      const availTitleW = (isChamp ? leftX + 286 : leftX + leftW - 182) - titleX;
+      if (availTitleW >= 48) {
+        ctx.fillStyle = '#FDE68A';
+        ctx.font = `700 11px ${FONT_FAMILY}`;
+        ctx.fillText(
+          truncateText(ctx, `· ${pl.titleLabel}`, availTitleW),
+          titleX,
+          rowY + 18
+        );
+      }
+    }
 
     if (isChamp) {
       fillRoundedRect(ctx, leftX + 292, rowY + 8, 72, 20, 10, '#F5B800');

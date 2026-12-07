@@ -15,6 +15,7 @@ import {
 } from '../game/onlineTypes';
 import { TOTAL_TILES } from '../game/rules';
 import type { MatchMode } from '../game/types';
+import { resolveInviteUrl, resolveWsUrl } from './serverOrigin';
 
 const SESSION_STORAGE_KEY = 'bt_online_session_v1';
 const PLAYER_NAME_STORAGE_KEY = 'bt_player_name_v1';
@@ -85,6 +86,7 @@ function syncRoomQueryParam(roomCode: string | null): void {
 
 export interface UseOnlineMultiplayerOptions {
   skipInitialAutoReconnect?: boolean;
+  authToken?: string | null;
   onRtcSignal?: (fromParticipantId: string, signal: RtcSignalPayload) => void;
   onChatMessage?: (message: RoomChatMessage) => void;
 }
@@ -137,6 +139,8 @@ export function useOnlineMultiplayer(
   onRtcSignalRef.current = options?.onRtcSignal;
   const onChatMessageRef = useRef(options?.onChatMessage);
   onChatMessageRef.current = options?.onChatMessage;
+  const authTokenRef = useRef<string | null>(options?.authToken ?? null);
+  authTokenRef.current = options?.authToken ?? null;
 
   const applySyncedRoomSnapshot = useCallback(
     (msg: Extract<ServerToClientMessage, { type: 'ROOM_JOINED' | 'ROOM_SNAPSHOT' }>) => {
@@ -206,8 +210,7 @@ export function useOnlineMultiplayer(
     intentionalCloseRef.current = false;
     setConnectionStatus(isReconnect ? 'reconnecting' : 'connecting');
 
-    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${wsProtocol}//${window.location.host}/ws`;
+    const wsUrl = resolveWsUrl('/ws');
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
@@ -232,6 +235,7 @@ export function useOnlineMultiplayer(
             type: 'RECONNECT_ROOM',
             roomCode: sessionRef.current.roomCode,
             sessionToken: sessionRef.current.sessionToken,
+            ...(authTokenRef.current ? { authToken: authTokenRef.current } : {}),
           } satisfies ClientToServerMessage)
         );
       } else {
@@ -385,7 +389,8 @@ export function useOnlineMultiplayer(
         msg.type === 'SEND_BOARD_TAUNT' ||
         msg.type === 'SEND_TILE_PING' ||
         msg.type === 'RTC_SIGNAL' ||
-        msg.type === 'UPDATE_VOICE_STATE';
+        msg.type === 'UPDATE_VOICE_STATE' ||
+        msg.type === 'SYNC_ACCOUNT_SESSION';
 
       if (!shouldSuppressOfflineToast) {
         if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
@@ -457,6 +462,7 @@ export function useOnlineMultiplayer(
         matchMode: opts.matchMode,
         tacticalDiceEnabled: opts.tacticalDiceEnabled,
         festivalEnabled: opts.festivalEnabled,
+        ...(authTokenRef.current ? { authToken: authTokenRef.current } : {}),
       });
     },
     [rememberPlayerName, sendMessage]
@@ -471,6 +477,7 @@ export function useOnlineMultiplayer(
         roomCode: opts.roomCode.trim().toUpperCase(),
         playerName: opts.playerName,
         tokenType: opts.tokenType,
+        ...(authTokenRef.current ? { authToken: authTokenRef.current } : {}),
       });
     },
     [rememberPlayerName, sendMessage]
@@ -674,6 +681,13 @@ export function useOnlineMultiplayer(
     return sendMessage({ type: 'RESET_SERIES_SCORE' });
   }, [sendMessage]);
 
+  const syncAccountSession = useCallback(
+    (authToken: string | null): boolean => {
+      return sendMessage({ type: 'SYNC_ACCOUNT_SESSION', authToken });
+    },
+    [sendMessage]
+  );
+
   const sendChatMessage = useCallback(
     (channel: ChatChannel, text: string): boolean => {
       return sendMessage({ type: 'SEND_CHAT_MESSAGE', channel, text });
@@ -701,7 +715,7 @@ export function useOnlineMultiplayer(
 
   const getInviteUrl = useCallback((): string => {
     if (!roomSnapshot || typeof window === 'undefined') return '';
-    return `${window.location.origin}/?room=${roomSnapshot.roomCode}`;
+    return resolveInviteUrl(roomSnapshot.roomCode);
   }, [roomSnapshot]);
 
   const isSpectator = Boolean(roomSnapshot && yourSeatIndex === null);
@@ -746,6 +760,7 @@ export function useOnlineMultiplayer(
     sendBoardTaunt,
     sendTilePing,
     resetSeriesScore,
+    syncAccountSession,
     sendChatMessage,
     sendRtcSignal,
     updateVoiceState,

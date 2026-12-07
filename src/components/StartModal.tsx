@@ -2,12 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
+  Coins,
   Dices,
+  Download,
   Gamepad2,
   Globe,
+  ShoppingBag,
   Sparkles,
 } from 'lucide-react';
 import { CHARACTER_PERSONAS } from '../game/avatarLogic';
+import type { PublicAccountProfile } from '../game/cosmetics';
 import {
   formatBusinessTourCompact,
   formatBusinessTourSpaced,
@@ -37,6 +41,8 @@ interface StartModalProps {
   initialTacticalDice?: boolean;
   initialFestivalEnabled?: boolean;
   isRulebookOpen?: boolean;
+  isAccountShopOpen?: boolean;
+  account?: PublicAccountProfile | null;
   currencyStyle: CurrencyStyleId;
   onChangeCurrencyStyle: (next: CurrencyStyleId) => void;
   graphicsQualityPref: GraphicsQualityPref;
@@ -47,6 +53,9 @@ interface StartModalProps {
   voiceBarNode?: React.ReactNode;
   onlineChatNode?: React.ReactNode;
   speakingParticipantIds?: Record<string, boolean>;
+  canInstallPwa?: boolean;
+  isPwaInstalled?: boolean;
+  onInstallPwa?: () => Promise<boolean> | void;
   onStartGame: (
     configs: PlayerSetupConfig[],
     startingCash: number,
@@ -55,6 +64,7 @@ interface StartModalProps {
     festivalEnabled: boolean
   ) => void;
   onOpenRulebook: () => void;
+  onOpenAccountShop?: (tab?: 'account' | 'shop') => void;
 }
 
 const ALL_TOKENS: Array<PlayerSetupConfig['tokenType']> = ['car', 'yacht', 'jet', 'crown'];
@@ -112,6 +122,8 @@ export const StartModal: React.FC<StartModalProps> = ({
   initialTacticalDice = false,
   initialFestivalEnabled = false,
   isRulebookOpen = false,
+  isAccountShopOpen = false,
+  account = null,
   currencyStyle,
   onChangeCurrencyStyle,
   graphicsQualityPref,
@@ -122,11 +134,14 @@ export const StartModal: React.FC<StartModalProps> = ({
   voiceBarNode,
   onlineChatNode,
   speakingParticipantIds,
+  canInstallPwa = false,
+  onInstallPwa,
   onStartGame,
   onOpenRulebook,
+  onOpenAccountShop,
 }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogFocusTrap(dialogRef, !isRulebookOpen);
+  useDialogFocusTrap(dialogRef, !isRulebookOpen && !isAccountShopOpen);
 
   const [lobbyMode, setLobbyMode] = useState<'offline' | 'online'>(() =>
     online && (online.initialInviteCode || online.roomSnapshot) ? 'online' : 'offline'
@@ -294,7 +309,39 @@ export const StartModal: React.FC<StartModalProps> = ({
             </div>
           </div>
 
-          <div className="shrink-0">
+          <div className="shrink-0 flex items-center gap-1.5">
+            {onOpenAccountShop && (
+              <button
+                type="button"
+                data-testid="bt-open-account-shop-btn"
+                onClick={() => onOpenAccountShop('shop')}
+                className="bt-btn-gold px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold uppercase tracking-wide flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                {account ? (
+                  <>
+                    <Coins className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="font-mono-num">{account.coins} Xu</span>
+                    <span className="hidden sm:inline">· Shop</span>
+                  </>
+                ) : (
+                  <>
+                    <ShoppingBag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Tài Khoản &amp; Shop</span>
+                  </>
+                )}
+              </button>
+            )}
+            {canInstallPwa && onInstallPwa && (
+              <button
+                type="button"
+                data-testid="bt-pwa-install-btn"
+                onClick={() => void onInstallPwa()}
+                className="bt-btn-gold px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold uppercase tracking-wide flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Cài App</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenRulebook}
@@ -365,6 +412,8 @@ export const StartModal: React.FC<StartModalProps> = ({
           {lobbyMode === 'online' && online ? (
             <OnlineLobbyPanel
               online={online}
+              account={account}
+              onOpenAccountShop={onOpenAccountShop}
               voiceBarNode={voiceBarNode}
               onlineChatNode={onlineChatNode}
               speakingParticipantIds={speakingParticipantIds}
@@ -547,6 +596,7 @@ export const StartModal: React.FC<StartModalProps> = ({
                         mood="celebrating"
                         phaseSeed={0}
                         isActive
+                        cosmetics={account?.loadout}
                         size="xl"
                         className="!border-[3px] !border-white shadow-lg ring-1 ring-[#d5cec0]"
                         ariaLabel={`Chân dung 3D ${leadPersona.personaName}`}
@@ -626,6 +676,7 @@ export const StartModal: React.FC<StartModalProps> = ({
                                 phaseSeed={idx}
                                 isBot={player.isBot}
                                 showBotStamp
+                                cosmetics={idx === 0 && !player.isBot ? account?.loadout : undefined}
                                 size="sm"
                                 className="!rounded-lg !border !border-[#e6e0d3]"
                                 ariaLabel={slotPersona.personaName}
@@ -642,7 +693,7 @@ export const StartModal: React.FC<StartModalProps> = ({
                                   value={player.name}
                                   onChange={(e) => updatePlayer(idx, { name: e.target.value })}
                                   placeholder={`Người chơi ${idx + 1}`}
-                                  className="w-full min-w-0 px-1.5 py-1 text-[11.5px] font-bold text-[#141c2b] bg-[#faf8f3] border border-[#ded8ca] hover:border-[#b7ae9c] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#182232]/25 focus:bg-white"
+                                  className="w-full min-w-0 px-1.5 py-1 text-[13px] min-[375px]:text-base sm:text-[11.5px] leading-tight font-bold text-[#141c2b] bg-[#faf8f3] border border-[#ded8ca] hover:border-[#b7ae9c] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#182232]/25 focus:bg-white"
                                 />
                               </div>
 
@@ -758,6 +809,9 @@ export const StartModal: React.FC<StartModalProps> = ({
         <p className="bt-lobby-mouse-hint hidden sm:block shrink-0 px-4 py-1.5 border-t border-[#dad3c4] bg-[#eae4d6] rounded-b-[22px] text-[11px] font-semibold text-[#525e73] text-center select-none">
           Kéo chuột Xoay bàn cờ 3D · Cuộn chuột Thu phóng · Nhấn ô đất Xem chi tiết
           {lobbyMode === 'offline' ? ' · Phím Space Đổ xúc xắc' : ''}
+        </p>
+        <p className="bt-lobby-mouse-hint sm:hidden shrink-0 px-3 py-1.5 border-t border-[#dad3c4] bg-[#eae4d6] rounded-b-[22px] text-[10.5px] font-semibold text-[#525e73] text-center select-none">
+          Chạm &amp; kéo Xoay 3D · Chụm 2 ngón Thu phóng · Chạm ô Xem chi tiết
         </p>
       </div>
     </div>

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Check,
   Clock,
+  Coins,
   Copy,
   Crown,
   Dices,
@@ -13,11 +14,21 @@ import {
   Mic,
   Pencil,
   RotateCcw,
+  ShoppingBag,
   Sparkles,
   UserX,
   X,
 } from 'lucide-react';
 import { CHARACTER_PERSONAS } from '../game/avatarLogic';
+import {
+  getBuildingThemeMeta,
+  getDiceSkinMeta,
+  getHudFrameMeta,
+  getTitleMeta,
+  getTokenFinishMeta,
+  type PublicAccountProfile,
+} from '../game/cosmetics';
+import { CURRENCY_STYLE_OPTIONS } from '../game/currencyLogic';
 import { BotDifficulty, TokenArchetype } from '../game/onlineTypes';
 import { formatBusinessTourSpaced } from '../game/rules';
 import { MatchMode } from '../game/types';
@@ -121,6 +132,8 @@ const BotDifficultyPicker: React.FC<BotDifficultyPickerProps> = ({
 
 interface OnlineLobbyPanelProps {
   online: ReturnType<typeof useOnlineMultiplayer>;
+  account?: PublicAccountProfile | null;
+  onOpenAccountShop?: (tab?: 'account' | 'shop') => void;
   voiceBarNode?: React.ReactNode;
   onlineChatNode?: React.ReactNode;
   speakingParticipantIds?: Record<string, boolean>;
@@ -128,6 +141,8 @@ interface OnlineLobbyPanelProps {
 
 export const OnlineLobbyPanel: React.FC<OnlineLobbyPanelProps> = ({
   online,
+  account = null,
+  onOpenAccountShop,
   voiceBarNode,
   onlineChatNode,
   speakingParticipantIds,
@@ -324,6 +339,17 @@ export const OnlineLobbyPanel: React.FC<OnlineLobbyPanelProps> = ({
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap justify-center">
               {voiceBarNode}
+              {onOpenAccountShop && (
+                <button
+                  type="button"
+                  data-testid="bt-lobby-shop-btn"
+                  onClick={() => onOpenAccountShop('shop')}
+                  className="bt-btn-gold px-3 py-1.5 rounded-xl text-xs font-extrabold uppercase tracking-wide flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <ShoppingBag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{account ? `Tủ đồ (${account.coins} Xu)` : 'Tài khoản & Shop'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleCopy('link')}
@@ -788,6 +814,27 @@ export const OnlineLobbyPanel: React.FC<OnlineLobbyPanelProps> = ({
 
                     const showInlineAction = Boolean(seatClickHandler || showHostSeatControls);
 
+                    const seatCosmetics = seat.occupiedByHuman ? seat.cosmetics : undefined;
+                    const seatFrameMeta = getHudFrameMeta(seatCosmetics?.hudFrame);
+                    const hasCustomFrame = Boolean(
+                      seatCosmetics &&
+                        seatCosmetics.hudFrame !== 'default' &&
+                        !isSwapSource &&
+                        !isSpeaking
+                    );
+                    const isDarkSeatFrame = Boolean(
+                      hasCustomFrame &&
+                        (seatCosmetics?.hudFrame === 'neon_cyber' ||
+                          seatCosmetics?.hudFrame === 'obsidian_gold')
+                    );
+                    const seatTitleMeta = getTitleMeta(seatCosmetics?.titleId);
+                    const seatDiceMeta = seatCosmetics
+                      ? getDiceSkinMeta(seatCosmetics.diceSkin)
+                      : null;
+                    const seatVaultMeta = seatCosmetics
+                      ? CURRENCY_STYLE_OPTIONS.find((o) => o.id === seatCosmetics.vaultStyle)
+                      : null;
+
                     return (
                       <div
                         key={seat.seatIndex}
@@ -798,10 +845,21 @@ export const OnlineLobbyPanel: React.FC<OnlineLobbyPanelProps> = ({
                             ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-300/60'
                             : isSpeaking
                               ? 'bg-emerald-50/80 border-emerald-400 ring-2 ring-emerald-300/70'
-                              : isYou
-                                ? 'bg-amber-50/55 border-amber-300'
-                                : 'bg-white border-[#ded8ca]'
+                              : hasCustomFrame
+                                ? ''
+                                : isYou
+                                  ? 'bg-amber-50/55 border-amber-300'
+                                  : 'bg-white border-[#ded8ca]'
                         }`}
+                        style={
+                          hasCustomFrame
+                            ? {
+                                background: seatFrameMeta.cardBg,
+                                borderColor: seatFrameMeta.borderHex,
+                                boxShadow: seatFrameMeta.shadowCss,
+                              }
+                            : undefined
+                        }
                       >
                         <div data-testid={`bt-seat-card-${seat.seatIndex}`}>
                           <div className="w-full flex items-center gap-2.5 px-2.5 py-2">
@@ -829,6 +887,7 @@ export const OnlineLobbyPanel: React.FC<OnlineLobbyPanelProps> = ({
                                 phaseSeed={seat.seatIndex}
                                 isBot={!seat.occupiedByHuman && room.fillBots}
                                 showBotStamp={!seat.occupiedByHuman && room.fillBots}
+                                cosmetics={seatCosmetics}
                                 size="sm"
                                 className="!rounded-lg !border !border-[#e6e0d3]"
                                 ariaLabel={persona.personaName}
@@ -837,9 +896,21 @@ export const OnlineLobbyPanel: React.FC<OnlineLobbyPanelProps> = ({
 
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-display text-[13px] font-black text-[#141c2b] truncate">
+                                <span
+                                  className={`font-display text-[13px] font-black truncate ${
+                                    isDarkSeatFrame ? 'text-white' : 'text-[#141c2b]'
+                                  }`}
+                                >
                                   {seat.playerName}
                                 </span>
+                                {seatTitleMeta.id !== 'none' && seatTitleMeta.shortLabel && (
+                                  <span
+                                    data-testid={`bt-seat-title-${seat.seatIndex}`}
+                                    className={`px-1.5 py-0.5 rounded-md border text-[9px] font-extrabold uppercase shrink-0 ${seatTitleMeta.badgeClass}`}
+                                  >
+                                    {seatTitleMeta.shortLabel}
+                                  </span>
+                                )}
                                 {seat.isHost && !seat.connected && (
                                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-[9px] font-extrabold text-amber-800">
                                     <Crown className="h-2.5 w-2.5" aria-hidden="true" />
@@ -865,9 +936,49 @@ export const OnlineLobbyPanel: React.FC<OnlineLobbyPanelProps> = ({
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[11px] font-medium text-[#64748b] truncate">
+                              <div
+                                className={`text-[11px] font-medium truncate ${
+                                  isDarkSeatFrame ? 'text-slate-300' : 'text-[#64748b]'
+                                }`}
+                              >
                                 Ghế {seat.seatIndex + 1} · {persona.personaName} · {seat.colorName}
                               </div>
+                              {seatDiceMeta && seatVaultMeta && (
+                                <div
+                                  data-testid={`bt-seat-loadout-${seat.seatIndex}`}
+                                  className={`mt-0.5 flex items-center gap-1.5 flex-wrap text-[10px] font-bold ${
+                                    isDarkSeatFrame ? 'text-cyan-200' : 'text-[#475569]'
+                                  }`}
+                                >
+                                  <span className="inline-flex items-center gap-1">
+                                    <span
+                                      className="h-2 w-2 rounded-full border border-white/70 shrink-0"
+                                      style={{ backgroundColor: seatDiceMeta.baseStops[1] }}
+                                    />
+                                    <span>{seatDiceMeta.shortLabel}</span>
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{seatVaultMeta.shortLabel}</span>
+                                  {seatCosmetics?.buildingTheme &&
+                                    seatCosmetics.buildingTheme !== 'regional_default' && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span>
+                                          {getBuildingThemeMeta(seatCosmetics.buildingTheme).shortLabel}
+                                        </span>
+                                      </>
+                                    )}
+                                  {seatCosmetics?.tokenFinish &&
+                                    seatCosmetics.tokenFinish !== 'classic' && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span>
+                                          {getTokenFinishMeta(seatCosmetics.tokenFinish).shortLabel}
+                                        </span>
+                                      </>
+                                    )}
+                                </div>
+                              )}
                             </div>
 
                             <div className="shrink-0 text-right flex items-center gap-1.5">
@@ -1075,11 +1186,12 @@ export const OnlineLobbyPanel: React.FC<OnlineLobbyPanelProps> = ({
                         <input
                           id="online-editing-name-input"
                           type="text"
+                          enterKeyHint="done"
                           maxLength={22}
                           value={editingName}
                           onChange={(e) => setEditingName(e.target.value)}
                           placeholder="Tên hiển thị"
-                          className="w-full min-w-0 pl-2.5 pr-7 py-1.5 text-xs font-bold text-[#141c2b] bg-white border border-[#d5cec0] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#182232]/25"
+                          className="w-full min-w-0 pl-2.5 pr-7 py-1.5 text-base sm:text-xs leading-tight font-bold text-[#141c2b] bg-white border border-[#d5cec0] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#182232]/25"
                         />
                         <Pencil
                           className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[#8c96a8]"
@@ -1356,6 +1468,7 @@ export const OnlineLobbyPanel: React.FC<OnlineLobbyPanelProps> = ({
               mood="celebrating"
               phaseSeed={0}
               isActive
+              cosmetics={account?.loadout}
               size="lg"
               className="!border-[3px] !border-white shadow-lg ring-1 ring-[#d5cec0]"
               ariaLabel={`Chân dung ${leadPersona.personaName}`}
@@ -1383,11 +1496,12 @@ export const OnlineLobbyPanel: React.FC<OnlineLobbyPanelProps> = ({
                 <input
                   id="online-nickname-input"
                   type="text"
+                  enterKeyHint="done"
                   maxLength={22}
                   value={nickname}
                   onChange={(e) => setNickname(e.target.value)}
                   placeholder="Nhập tên của bạn..."
-                  className="w-full pl-3 pr-8 py-2 text-xs font-bold text-[#141c2b] bg-white border border-[#d5cec0] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#182232]/25"
+                  className="w-full pl-3 pr-8 py-2 text-base sm:text-xs leading-tight font-bold text-[#141c2b] bg-white border border-[#d5cec0] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#182232]/25"
                 />
                 <Pencil
                   className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[#8c96a8]"
@@ -1424,6 +1538,27 @@ export const OnlineLobbyPanel: React.FC<OnlineLobbyPanelProps> = ({
                 );
               })}
             </div>
+
+            {onOpenAccountShop && (
+              <button
+                type="button"
+                data-testid="bt-preroom-shop-btn"
+                onClick={() => onOpenAccountShop('shop')}
+                className="w-full py-2 px-3 rounded-xl bg-white hover:bg-[#f3efe6] border border-[#d5cec0] text-xs font-extrabold text-[#182232] flex items-center justify-between gap-2 cursor-pointer transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <ShoppingBag className="h-3.5 w-3.5 text-amber-600 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {account ? `@${account.username} · Tủ đồ` : 'Đăng nhập / Shop Skin'}
+                  </span>
+                </span>
+                {account && (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 font-mono-num text-[11px] font-black shrink-0">
+                    {account.coins} Xu
+                  </span>
+                )}
+              </button>
+            )}
           </div>
         </div>
 
@@ -1618,6 +1753,10 @@ export const OnlineLobbyPanel: React.FC<OnlineLobbyPanelProps> = ({
                 <input
                   id="online-room-code-input"
                   type="text"
+                  autoCapitalize="characters"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  enterKeyHint="go"
                   maxLength={8}
                   value={joinCode}
                   onChange={(e) => setJoinCode(e.target.value.toUpperCase())}

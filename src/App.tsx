@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, Clock, Copy, Gamepad2, Globe, X } from 'lucide-react';
 import { soundEngine } from './audio/soundEngine';
+import { AccountShopModal } from './components/AccountShopModal';
 import { ActionDock, ActionDockMenuKind } from './components/ActionDock';
 import { AvatarTauntFlight, AvatarTauntOverlay } from './components/AvatarTauntOverlay';
 import {
@@ -145,6 +146,12 @@ import {
   saveCinematicCameraPref,
 } from './three/cameraDirector';
 import { fetchBotQuip } from './utils/botQuipClient';
+import { useAccountSession } from './utils/accountClient';
+import {
+  triggerHaptic,
+  usePwaInstallPrompt,
+  useScreenWakeLock,
+} from './utils/mobileHelpers';
 import { useOnlineMultiplayer } from './utils/onlineClient';
 import {
   VoiceInputMode,
@@ -356,6 +363,7 @@ export default function App() {
   const [showRulebookModal, setShowRulebookModal] = useState<boolean>(false);
   const showRulebookModalRef = useRef<boolean>(showRulebookModal);
   showRulebookModalRef.current = showRulebookModal;
+  const [accountShopModalTab, setAccountShopModalTab] = useState<'account' | 'shop' | null>(null);
   const [openActionMenu, setOpenActionMenu] = useState<ActionDockMenuKind>('none');
   const [drawnCard, setDrawnCard] = useState<LuckCard | null>(() =>
     isDemoEvent
@@ -496,7 +504,12 @@ export default function App() {
   const handleOnlineVisualEvent = useCallback((event: OnlineVisualEvent) => {
     if (event.kind === 'DICE_ROLLED') {
       soundEngine.playDiceRoll();
-      void canvasRef.current?.animateDiceRoll(event.die1, event.die2, 1);
+      void canvasRef.current?.animateDiceRoll(
+        event.die1,
+        event.die2,
+        1,
+        event.diceSkin
+      );
       return;
     }
 
@@ -722,8 +735,15 @@ export default function App() {
     }
   }, []);
 
+  const accountSession = useAccountSession();
+  const accountProfileRef = useRef(accountSession.account);
+  accountProfileRef.current = accountSession.account;
+  const effectiveLoadoutRef = useRef(accountSession.effectiveLoadout);
+  effectiveLoadoutRef.current = accountSession.effectiveLoadout;
+
   const online = useOnlineMultiplayer(handleOnlineVisualEvent, {
     skipInitialAutoReconnect: isAutostart,
+    authToken: accountSession.authToken,
     onRtcSignal: handleIncomingRtcSignal,
     onChatMessage: handleIncomingChatMessage,
   });
@@ -731,6 +751,30 @@ export default function App() {
   const onlineRoomCode = online.roomSnapshot?.roomCode ?? null;
   const onlineParticipantId = online.yourParticipantId;
   const onlineParticipants = online.roomSnapshot?.participants ?? null;
+
+  const syncAccountSessionRef = useRef(online.syncAccountSession);
+  syncAccountSessionRef.current = online.syncAccountSession;
+  const accountLoadoutKey = JSON.stringify(accountSession.account?.loadout ?? null);
+  const prevSyncRoomRef = useRef<string | null>(null);
+  const prevSyncStateRef = useRef<string>('');
+
+  useEffect(() => {
+    if (!online.isSynced || !onlineRoomCode) {
+      prevSyncRoomRef.current = null;
+      prevSyncStateRef.current = '';
+      return;
+    }
+    const nextState = `${accountSession.authToken ?? ''}:${accountLoadoutKey}`;
+    if (prevSyncRoomRef.current !== onlineRoomCode) {
+      prevSyncRoomRef.current = onlineRoomCode;
+      prevSyncStateRef.current = nextState;
+      return;
+    }
+    if (prevSyncStateRef.current !== nextState) {
+      prevSyncStateRef.current = nextState;
+      syncAccountSessionRef.current(accountSession.authToken);
+    }
+  }, [online.isSynced, onlineRoomCode, accountSession.authToken, accountLoadoutKey]);
 
   onlineParticipantIdRef.current = onlineParticipantId;
   onlineRoomStatusRef.current = online.roomSnapshot?.status ?? null;
@@ -833,6 +877,28 @@ export default function App() {
     online.roomSnapshot.status !== 'lobby'
       ? online.roomSnapshot.match
       : null;
+  const refreshAccountRef = useRef(accountSession.refreshAccount);
+  refreshAccountRef.current = accountSession.refreshAccount;
+  const myMatchCoinReward =
+    onlineParticipantId && onlineMatch?.matchCoinRewards
+      ? onlineMatch.matchCoinRewards[onlineParticipantId] ?? null
+      : null;
+  const lastRefreshedRewardKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (
+      online.roomSnapshot?.status === 'gameover' &&
+      onlineRoomCode &&
+      onlineMatch &&
+      myMatchCoinReward
+    ) {
+      const rewardKey = `${onlineRoomCode}:${onlineMatch.turnCount}:${myMatchCoinReward.totalCoins}`;
+      if (lastRefreshedRewardKeyRef.current !== rewardKey) {
+        lastRefreshedRewardKeyRef.current = rewardKey;
+        void refreshAccountRef.current();
+      }
+    }
+  }, [online.roomSnapshot?.status, onlineRoomCode, onlineMatch?.turnCount, myMatchCoinReward]);
   const isOnlineMatch = Boolean(onlineMatch);
   const isOnlineConnectedAndSynced =
     !isOnlineMatch || (online.connectionStatus === 'connected' && online.isSynced);
@@ -1783,7 +1849,12 @@ export default function App() {
       selectedDiceChoiceRef.current = 'NORMAL';
       setSelectedDiceChoice('NORMAL');
 
-      const initPlayers = createInitialPlayers(configs, cash, nextMatchMode).map(
+      const enrichedConfigs = configs.map((c, idx) =>
+        idx === 0 && !c.isBot && accountProfileRef.current
+          ? { ...c, cosmetics: { ...effectiveLoadoutRef.current } }
+          : c
+      );
+      const initPlayers = createInitialPlayers(enrichedConfigs, cash, nextMatchMode).map(
         (p) => ({
           ...p,
           evenOddCharges: nextTacticalDice ? DEFAULT_EVEN_ODD_CHARGES : 0,
@@ -2811,7 +2882,12 @@ export default function App() {
         choice: usedTacticalChoice,
       });
 
-      await canvasRef.current?.animateDiceRoll(die1, die2, speedRef.current);
+      await canvasRef.current?.animateDiceRoll(
+        die1,
+        die2,
+        speedRef.current,
+        player.cosmetics?.diceSkin
+      );
       if (sessionEpochRef.current !== epoch) return;
 
       // Brief pause after dice settle so players can clearly read the dice faces
@@ -2967,7 +3043,12 @@ export default function App() {
       'highlight'
     );
 
-    await canvasRef.current?.animateDiceRoll(die1, die2, speedRef.current);
+    await canvasRef.current?.animateDiceRoll(
+      die1,
+      die2,
+      speedRef.current,
+      player.cosmetics?.diceSkin
+    );
     if (sessionEpochRef.current !== epoch) return;
 
     const okAfterDice = await waitGameBeat(450, epoch);
@@ -5183,6 +5264,31 @@ export default function App() {
     ]
   );
 
+  const { canInstall: canInstallPwa, isInstalled: isPwaInstalled, promptInstall: handleInstallPwa } =
+    usePwaInstallPrompt();
+  useScreenWakeLock(viewScreenState === 'playing');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let unlocked = false;
+    const unlockAudio = () => {
+      if (unlocked) return;
+      unlocked = true;
+      soundEngine.unlock();
+      window.removeEventListener('pointerdown', unlockAudio, true);
+      window.removeEventListener('touchstart', unlockAudio, true);
+      window.removeEventListener('keydown', unlockAudio, true);
+    };
+    window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
+    window.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
+    window.addEventListener('keydown', unlockAudio, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio, true);
+      window.removeEventListener('touchstart', unlockAudio, true);
+      window.removeEventListener('keydown', unlockAudio, true);
+    };
+  }, []);
+
   const canShowTileInspector =
     selectedTileIndex !== null &&
     viewScreenState !== 'title' &&
@@ -5236,6 +5342,7 @@ export default function App() {
   }, [effectiveQualityTier, graphicsQualityPref]);
 
   const handleDockRollDice = useCallback(() => {
+    triggerHaptic('medium');
     void handleRollDice(selectedDiceChoiceRef.current);
   }, [handleRollDice]);
 
@@ -5690,7 +5797,7 @@ export default function App() {
         </div>
       )}
 
-      {/* 2. Start Screen Setup Modal */}
+        {/* 2. Start Screen Setup Modal */}
       {viewScreenState === 'title' && (
         <StartModal
           initialConfigs={setupConfigs}
@@ -5699,6 +5806,8 @@ export default function App() {
           initialTacticalDice={tacticalDiceEnabled}
           initialFestivalEnabled={festivalEnabled}
           isRulebookOpen={showRulebookModal}
+          isAccountShopOpen={accountShopModalTab !== null}
+          account={accountSession.account}
           currencyStyle={currencyStyle}
           onChangeCurrencyStyle={handleChangeCurrencyStyle}
           graphicsQualityPref={graphicsQualityPref}
@@ -5709,8 +5818,12 @@ export default function App() {
           voiceBarNode={lobbyVoiceBarNode}
           onlineChatNode={embeddedOnlineChatNode}
           speakingParticipantIds={speakingParticipantIds}
+          canInstallPwa={canInstallPwa}
+          isPwaInstalled={isPwaInstalled}
+          onInstallPwa={handleInstallPwa}
           onStartGame={startNewGame}
           onOpenRulebook={handleOpenRulebookModal}
+          onOpenAccountShop={(tab) => setAccountShopModalTab(tab ?? 'shop')}
         />
       )}
 
@@ -6107,11 +6220,14 @@ export default function App() {
           roomCode={isOnlineMatch ? online.roomSnapshot?.roomCode : undefined}
           postMatchAwards={isOnlineMatch ? onlineMatch?.postMatchAwards : undefined}
           seriesStandings={isOnlineMatch ? online.roomSnapshot?.seriesStandings : undefined}
+          myCoinReward={isOnlineMatch ? myMatchCoinReward : null}
+          isLoggedIn={Boolean(accountSession.account)}
           isOnlineMatch={isOnlineMatch}
           isOnlineHost={isOnlineHost}
           graphicsQualityTier={effectiveQualityTier}
-          trapFocus={!showRulebookModal}
+          trapFocus={!showRulebookModal && accountShopModalTab === null}
           onlineChatNode={isOnlineMatch ? embeddedOnlineChatNode : undefined}
+          onOpenAccountShop={(tab) => setAccountShopModalTab(tab ?? 'shop')}
           onReturnToOnlineLobby={() => {
             canvasRef.current?.cancelPendingAnimations();
             online.returnToLobby();
@@ -6130,6 +6246,16 @@ export default function App() {
       {/* 10. Pure Business Tour Rulebook Modal */}
       {showRulebookModal && (
         <RulebookModal onClose={() => setShowRulebookModal(false)} />
+      )}
+
+      {/* 11. Online Account, Coin Balance & Cosmetic Shop/Locker Modal */}
+      {accountShopModalTab !== null && (
+        <AccountShopModal
+          accountSession={accountSession}
+          initialTab={accountShopModalTab}
+          isMatchLocked={isOnlineMatch && online.roomSnapshot?.status === 'playing'}
+          onClose={() => setAccountShopModalTab(null)}
+        />
       )}
     </main>
   );

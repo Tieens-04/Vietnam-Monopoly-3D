@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BookOpen,
   Check,
+  Coins,
   Compass,
   Copy,
   Crosshair,
@@ -19,6 +20,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { BOARD_TILES, COLOR_GROUP_META } from '../game/boardData';
+import {
+  getTitleMeta,
+  type MatchCoinRewardSummary,
+} from '../game/cosmetics';
 import { PostMatchAward, SeriesStandingEntry, TilePingIntent } from '../game/onlineTypes';
 import {
   calculateBuyoutPrice,
@@ -327,6 +332,7 @@ export const TileInspectorCard: React.FC<TileInspectorProps> = ({
                   <PlayerAvatar3D
                     archetype={owner.tokenType}
                     phaseSeed={owner.id}
+                    cosmetics={owner.cosmetics}
                     size="xs"
                   />
                   {owner.name}
@@ -1555,11 +1561,14 @@ export const VictoryModal: React.FC<{
   roomCode?: string;
   postMatchAwards?: PostMatchAward[];
   seriesStandings?: SeriesStandingEntry[];
+  myCoinReward?: MatchCoinRewardSummary | null;
+  isLoggedIn?: boolean;
   isOnlineMatch?: boolean;
   isOnlineHost?: boolean;
   graphicsQualityTier?: GraphicsQualityTier;
   trapFocus?: boolean;
   onlineChatNode?: React.ReactNode;
+  onOpenAccountShop?: (tab?: 'account' | 'shop') => void;
   onReturnToOnlineLobby?: () => void;
   onPlayAgain: () => void;
 }> = ({
@@ -1576,11 +1585,14 @@ export const VictoryModal: React.FC<{
   roomCode,
   postMatchAwards,
   seriesStandings,
+  myCoinReward = null,
+  isLoggedIn = false,
   isOnlineMatch = false,
   isOnlineHost = false,
   graphicsQualityTier = 'medium',
   trapFocus = true,
   onlineChatNode,
+  onOpenAccountShop,
   onReturnToOnlineLobby,
   onPlayAgain,
 }) => {
@@ -1663,15 +1675,21 @@ export const VictoryModal: React.FC<{
       roomCode,
       winnerName: exportWinnerName,
       victoryLabel: exportVictoryLabel,
-      rankedPlayers: ranked.map((pl, idx) => ({
-        rank: idx + 1,
-        name: pl.name,
-        color: pl.color,
-        netWorthText: pl.bankrupt ? 'PHÁ SẢN' : formatBusinessTourSpaced(worthOf(pl)),
-        isWinner: isTeamVictory
-          ? !pl.bankrupt && pl.teamId === winningTeamId
-          : pl.id === winner.id,
-      })),
+      rankedPlayers: ranked.map((pl, idx) => {
+        const titleMeta = getTitleMeta(pl.cosmetics?.titleId);
+        return {
+          rank: idx + 1,
+          name: pl.name,
+          color: pl.color,
+          netWorthText: pl.bankrupt ? 'PHÁ SẢN' : formatBusinessTourSpaced(worthOf(pl)),
+          isWinner: isTeamVictory
+            ? !pl.bankrupt && pl.teamId === winningTeamId
+            : pl.id === winner.id,
+          ...(titleMeta.id !== 'none' && titleMeta.shortLabel
+            ? { titleLabel: titleMeta.shortLabel }
+            : {}),
+        };
+      }),
       awards: postMatchAwards ?? [],
       seriesStandings: sortedSeriesStandings,
     };
@@ -1828,12 +1846,24 @@ export const VictoryModal: React.FC<{
                               : 'idle'
                         }
                         phaseSeed={pl.id}
+                        cosmetics={pl.cosmetics}
                         size="xs"
                       />
                       <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
                         <span className="font-extrabold text-[#141c2b] truncate">
                           {pl.name}
                         </span>
+                        {(() => {
+                          const titleMeta = getTitleMeta(pl.cosmetics?.titleId);
+                          if (titleMeta.id === 'none' || !titleMeta.shortLabel) return null;
+                          return (
+                            <span
+                              className={`shrink-0 px-1.5 py-0.5 rounded-md border text-[9px] font-black uppercase ${titleMeta.badgeClass}`}
+                            >
+                              {titleMeta.shortLabel}
+                            </span>
+                          );
+                        })()}
                         {matchMode === 'TEAMS_2V2' && pl.teamId !== undefined && (
                           <span
                             className={`shrink-0 px-1.5 py-0.5 rounded-md text-[9px] font-extrabold uppercase border ${
@@ -1866,6 +1896,78 @@ export const VictoryModal: React.FC<{
               })}
             </div>
           </div>
+
+          {isOnlineMatch && (myCoinReward || !isLoggedIn) && (
+            <div
+              data-testid="bt-victory-coin-reward"
+              className="rounded-xl bg-gradient-to-r from-amber-50 to-yellow-50 border border-amber-300 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+            >
+              {myCoinReward ? (
+                myCoinReward.eligible ? (
+                  <>
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <Coins className="h-4 w-4 text-amber-600 shrink-0" aria-hidden="true" />
+                        <span className="font-display text-xs sm:text-sm font-black text-amber-950">
+                          Thưởng Xu Ván Đấu: +{myCoinReward.totalCoins} Xu
+                        </span>
+                        {myCoinReward.scaleFactor < 1 && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-200/70 text-[10px] font-extrabold text-amber-900">
+                            50% (Phòng 1 người + Bot)
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-bold text-amber-900">
+                        <span className="px-2 py-0.5 rounded-md bg-white border border-amber-200">
+                          Hạng: +{myCoinReward.baseCoins} Xu
+                        </span>
+                        {myCoinReward.awardCoins > 0 && (
+                          <span className="px-2 py-0.5 rounded-md bg-white border border-amber-200">
+                            Danh hiệu ({myCoinReward.awardsCount}): +{myCoinReward.awardCoins} Xu
+                          </span>
+                        )}
+                        {myCoinReward.dailyBonusCoins > 0 && (
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-300 text-emerald-900">
+                            Ván đầu ngày: +{myCoinReward.dailyBonusCoins} Xu
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {onOpenAccountShop && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenAccountShop('shop')}
+                        className="bt-btn-gold px-3 py-1.5 rounded-xl text-xs font-black uppercase shrink-0 cursor-pointer"
+                      >
+                        Mở Shop
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <div className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                    <Coins className="h-4 w-4 text-amber-600 shrink-0" aria-hidden="true" />
+                    <span>{myCoinReward.ineligibleReason}</span>
+                  </div>
+                )
+              ) : (
+                <>
+                  <div className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                    <Coins className="h-4 w-4 text-amber-600 shrink-0" aria-hidden="true" />
+                    <span>Đăng nhập tài khoản để tích Xu và mở khóa Skin 3D ở các ván sau!</span>
+                  </div>
+                  {onOpenAccountShop && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenAccountShop('account')}
+                      className="bt-btn-gold px-3 py-1.5 rounded-xl text-xs font-black uppercase shrink-0 cursor-pointer"
+                    >
+                      Đăng Nhập
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           {postMatchAwards && postMatchAwards.length > 0 && (
             <div

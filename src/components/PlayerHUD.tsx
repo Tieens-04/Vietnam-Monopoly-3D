@@ -13,6 +13,11 @@ import {
   getPlayerPersona,
 } from '../game/avatarLogic';
 import { BOARD_TILES } from '../game/boardData';
+import {
+  getFlexVfxMeta,
+  getHudFrameMeta,
+  getTitleMeta,
+} from '../game/cosmetics';
 import { BoardTauntKind } from '../game/onlineTypes';
 import {
   calculateNetWorth,
@@ -267,17 +272,63 @@ const PlayerCornerCardInner: React.FC<PlayerCornerCardProps> = ({
 }) => {
   const [recentDelta, setRecentDelta] = useState<number | null>(null);
   const [burstMood, setBurstMood] = useState<AvatarMood | null>(null);
+  const [flexPulseActive, setFlexPulseActive] = useState(false);
   const prevCashRef = useRef(player.cash);
+  const hotelCount = ownedProps.filter((pr) => pr.level === 4).length;
+  const prevHotelCountRef = useRef(hotelCount);
   const burstTimerRef = useRef<number | null>(null);
+  const flexTimerRef = useRef<number | null>(null);
+
+  const hudFrameId = player.cosmetics?.hudFrame ?? 'default';
+  const frameMeta = getHudFrameMeta(hudFrameId);
+  const titleMeta = getTitleMeta(player.cosmetics?.titleId);
+  const flexVfxId = player.cosmetics?.flexVfx ?? 'classic';
+  const flexMeta = getFlexVfxMeta(flexVfxId);
+  const playerCurrencyStyle = player.cosmetics?.vaultStyle ?? currencyStyle;
+  const hasCustomFrame = !player.bankrupt && hudFrameId !== 'default';
+  const isDarkFrame =
+    hasCustomFrame && (hudFrameId === 'neon_cyber' || hudFrameId === 'obsidian_gold');
+
+  const triggerFlexPulse = () => {
+    if (reducedMotion || player.bankrupt) return;
+    if (flexTimerRef.current !== null) {
+      window.clearTimeout(flexTimerRef.current);
+    }
+    setFlexPulseActive(true);
+    flexTimerRef.current = window.setTimeout(() => {
+      flexTimerRef.current = null;
+      setFlexPulseActive(false);
+    }, 1800);
+  };
 
   useEffect(() => {
     const diff = player.cash - prevCashRef.current;
     if (diff === 0) return;
     prevCashRef.current = player.cash;
     setRecentDelta(diff);
+    if (diff >= 200_000) {
+      triggerFlexPulse();
+    }
     const timer = window.setTimeout(() => setRecentDelta(null), 1900);
     return () => window.clearTimeout(timer);
-  }, [player.cash]);
+  }, [player.cash, reducedMotion, player.bankrupt]);
+
+  useEffect(() => {
+    if (hotelCount > prevHotelCountRef.current) {
+      triggerFlexPulse();
+    }
+    prevHotelCountRef.current = hotelCount;
+  }, [hotelCount, reducedMotion, player.bankrupt]);
+
+  useEffect(
+    () => () => {
+      if (flexTimerRef.current !== null) {
+        window.clearTimeout(flexTimerRef.current);
+        flexTimerRef.current = null;
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     const unsub = subscribeAvatarMoodBurst((burst) => {
@@ -330,28 +381,54 @@ const PlayerCornerCardInner: React.FC<PlayerCornerCardProps> = ({
           isActive && !player.bankrupt ? 'scale-[1.02]' : ''
         }`}
       >
-        {/* Warm Ivory Tactile Card with Player Accent Spine & Crisp Active State */}
+        {/* Warm Ivory / Cosmetic Framed Tactile Card */}
         <div
+          data-hud-frame={hudFrameId}
           className={`relative rounded-2xl p-1.5 sm:p-2 flex items-center gap-2 transition-all ${
             corner.isRight ? 'flex-row-reverse' : 'flex-row'
           } ${
             player.bankrupt
               ? 'bg-[#efece4]/90 border border-[#cfc8b8] opacity-80 saturate-50'
-              : isActive
-                ? 'bg-[#fdfcfa] border-2'
-                : 'bg-[#faf8f3]/96 border border-[#d5cec0]'
+              : hasCustomFrame
+                ? isActive
+                  ? 'border-2'
+                  : 'border'
+                : isActive
+                  ? 'bg-[#fdfcfa] border-2'
+                  : 'bg-[#faf8f3]/96 border border-[#d5cec0]'
           }`}
           style={{
+            background: hasCustomFrame ? frameMeta.cardBg : undefined,
             borderColor: player.bankrupt
               ? '#cfc8b8'
-              : isActive
-                ? player.color
-                : '#d5cec0',
-            boxShadow: isActive && !player.bankrupt
-              ? `0 3px 0 ${player.color}, 0 12px 26px -6px rgba(20, 28, 43, 0.34)`
-              : '0 3px 0 rgba(20, 28, 43, 0.08), 0 8px 18px -6px rgba(20, 28, 43, 0.2)',
+              : flexPulseActive
+                ? flexMeta.ringHex
+                : isActive
+                  ? player.color
+                  : hasCustomFrame
+                    ? frameMeta.borderHex
+                    : '#d5cec0',
+            boxShadow: flexPulseActive
+              ? `0 0 0 2px ${flexMeta.ringHex}, 0 0 24px 2px ${flexMeta.glowHex}`
+              : isActive && !player.bankrupt
+                ? `0 3px 0 ${player.color}, 0 12px 26px -6px rgba(20, 28, 43, 0.34)`
+                : hasCustomFrame
+                  ? frameMeta.shadowCss
+                  : '0 3px 0 rgba(20, 28, 43, 0.08), 0 8px 18px -6px rgba(20, 28, 43, 0.2)',
           }}
         >
+          {flexPulseActive && !player.bankrupt && (
+            <span
+              data-testid={`player-flex-vfx-${player.id}`}
+              aria-hidden="true"
+              className={`pointer-events-none absolute -top-2 ${
+                corner.isRight ? 'left-2' : 'right-2'
+              } z-20 px-1.5 py-0.5 rounded-full bg-white border text-[10px] font-black shadow-md animate-bounce`}
+              style={{ borderColor: flexMeta.ringHex }}
+            >
+              {flexMeta.badgeText}
+            </span>
+          )}
           {/* Accent Spine on Outer Corner */}
           <span
             aria-hidden="true"
@@ -395,6 +472,7 @@ const PlayerCornerCardInner: React.FC<PlayerCornerCardProps> = ({
               isBot={player.isBot}
               isActive={isActive}
               showBotStamp={!player.bankrupt}
+              cosmetics={player.cosmetics}
               size="md"
               className="!rounded-xl !border-2 !border-white shadow-sm"
               ariaLabel={`Chân dung 3D ${player.name} (${persona.personaName})`}
@@ -416,7 +494,11 @@ const PlayerCornerCardInner: React.FC<PlayerCornerCardProps> = ({
           <div className="flex-1 min-w-0 flex flex-col justify-center gap-1">
             <div className="w-full flex items-center justify-between gap-1 px-0.5">
               <div className="flex items-center gap-1 min-w-0">
-                <span className="font-display text-xs sm:text-[13px] font-black tracking-tight text-[#141c2b] truncate leading-tight">
+                <span
+                  className={`font-display text-xs sm:text-[13px] font-black tracking-tight truncate leading-tight ${
+                    isDarkFrame ? 'text-white' : 'text-[#141c2b]'
+                  }`}
+                >
                   {player.name}
                 </span>
                 {isLocalHuman && (
@@ -512,31 +594,59 @@ const PlayerCornerCardInner: React.FC<PlayerCornerCardProps> = ({
               </div>
             </div>
 
+            {titleMeta.id !== 'none' && titleMeta.shortLabel && !player.bankrupt && (
+              <div className="px-0.5 flex items-center">
+                <span
+                  data-testid={`player-title-badge-${player.id}`}
+                  className={`px-1.5 py-[1px] rounded-md border text-[8.5px] font-black uppercase tracking-wide truncate max-w-full ${titleMeta.badgeClass}`}
+                >
+                  {titleMeta.shortLabel}
+                </span>
+              </div>
+            )}
+
             <AnimatedCashPill
               value={player.cash}
               delta={recentDelta}
               bankrupt={player.bankrupt}
               isDebtTarget={isDebtTarget}
               reducedMotion={reducedMotion}
-              currencyStyle={currencyStyle}
+              currencyStyle={playerCurrencyStyle}
             />
 
             {/* Consistent Metadata Row Order (Vòng · Đất · Tổng) */}
             {!player.bankrupt && (
-              <div className="w-full flex items-center justify-between gap-1 px-0.5 text-[10px] font-bold text-[#525e73]">
+              <div
+                className={`w-full flex items-center justify-between gap-1 px-0.5 text-[10px] font-bold ${
+                  isDarkFrame ? 'text-slate-300' : 'text-[#525e73]'
+                }`}
+              >
                 <span className="inline-flex items-center gap-1 truncate">
                   <span>Vòng {player.laps + 1}</span>
                   {ownedProps.length > 0 && (
-                    <span className="text-[#788497]">· {ownedProps.length} đất</span>
+                    <span className={isDarkFrame ? 'text-slate-400' : 'text-[#788497]'}>
+                      · {ownedProps.length} đất
+                    </span>
                   )}
                   {player.pendingWorldTour && (
-                    <span className="inline-flex items-center gap-0.5 text-emerald-700 font-extrabold">
+                    <span
+                      className={`inline-flex items-center gap-0.5 font-extrabold ${
+                        isDarkFrame ? 'text-emerald-300' : 'text-emerald-700'
+                      }`}
+                    >
                       · <Plane className="h-2.5 w-2.5 inline" aria-hidden="true" /> Bay
                     </span>
                   )}
                 </span>
                 <span className="shrink-0">
-                  Tổng: <span className="font-mono-num font-extrabold text-[#141c2b]">{formatBusinessTourCompact(netWorth)}</span>
+                  Tổng:{' '}
+                  <span
+                    className={`font-mono-num font-extrabold ${
+                      isDarkFrame ? 'text-amber-300' : 'text-[#141c2b]'
+                    }`}
+                  >
+                    {formatBusinessTourCompact(netWorth)}
+                  </span>
                 </span>
               </div>
             )}
