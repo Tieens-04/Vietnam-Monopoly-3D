@@ -3,6 +3,8 @@ import type http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { ClientToServerMessage, ServerToClientMessage } from '../game/onlineTypes';
 import type { BotQuipPayload } from '../game/types';
+import type { AccountStore } from './accountStore';
+import type { AuthTokenClaims } from './authService';
 import { OnlineRoomManager } from './roomManager';
 
 const MAX_WS_PAYLOAD_BYTES = 32 * 1024;
@@ -37,6 +39,8 @@ export function attachMultiplayerWebSocketServer(
     rateLimitMaxMessages?: number;
     rtcRateLimitMaxMessages?: number;
     rateLimitWindowMs?: number;
+    accountStore?: AccountStore;
+    verifyAuthToken?: (token: string) => AuthTokenClaims | null;
   } = {}
 ): MultiplayerWsServerHandle {
   const clients = new Map<string, TrackedSocket>();
@@ -56,6 +60,8 @@ export function attachMultiplayerWebSocketServer(
     {
       generateBotQuip: options.generateBotQuip,
       timingScale: options.timingScale,
+      accountStore: options.accountStore,
+      verifyAuthToken: options.verifyAuthToken,
     }
   );
 

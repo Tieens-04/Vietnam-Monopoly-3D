@@ -8,6 +8,8 @@ import type {
 } from '../game/onlineTypes';
 import { rankPlayersForVictory } from '../game/rules';
 import type { PlayerState, PropertyState } from '../game/types';
+import { LocalFileAccountStore } from './accountStore';
+import { signAuthToken, verifyAuthToken } from './authService';
 import { OnlineRoomManager } from './roomManager';
 import { attachMultiplayerWebSocketServer } from './wsServer';
 
@@ -7076,5 +7078,194 @@ test('Consolidated server fixes: teamChatHistory reset across swaps/mode/rematch
   } finally {
     Date.now = origNow;
     manager.dispose();
+  }
+});
+
+test('Phase 1 Cosmetics & Coin Economy: WS loadout hydration, in-match lock, DICE_ROLLED skin, and authoritative coin settlement', async () => {
+  const accountStore = new LocalFileAccountStore(null);
+  await accountStore.init();
+  const secret = 'room-test-secret';
+
+  const acc1 = await accountStore.createAccount({
+    username: 'host_vip',
+    password: 'password123',
+    displayName: 'Host VIP',
+  });
+  await accountStore.purchaseCosmeticItem(acc1.accountId, 'diceSkin:imperial_jade');
+  await accountStore.purchaseCosmeticItem(acc1.accountId, 'vaultStyle:coins');
+  await accountStore.equipLoadout(acc1.accountId, {
+    diceSkin: 'imperial_jade',
+    vaultStyle: 'coins',
+    titleId: 'rookie_tycoon',
+  });
+  const token1 = signAuthToken({ accountId: acc1.accountId, username: acc1.username }, secret);
+
+  const acc2 = await accountStore.createAccount({
+    username: 'guest_vip',
+    password: 'password123',
+    displayName: 'Guest VIP',
+  });
+  await accountStore.purchaseCosmeticItem(acc2.accountId, 'hudFrame:emerald_jade');
+  await accountStore.purchaseCosmeticItem(acc2.accountId, 'buildingTheme:indochine_heritage');
+  await accountStore.equipLoadout(acc2.accountId, {
+    hudFrame: 'emerald_jade',
+    vaultStyle: 'cash',
+    buildingTheme: 'indochine_heritage',
+  });
+  const token2 = signAuthToken({ accountId: acc2.accountId, username: acc2.username }, secret);
+
+  const allByClient = new Map<string, ServerToClientMessage[]>();
+  const latestByClient = new Map<string, ServerToClientMessage>();
+  const manager = new OnlineRoomManager(
+    (clientId, msg) => {
+      const list = allByClient.get(clientId) || [];
+      list.push(msg);
+      allByClient.set(clientId, list);
+      latestByClient.set(clientId, msg);
+    },
+    {
+      timingScale: 0,
+      enableTickInterval: false,
+      diceRng: () => [2, 3],
+      accountStore,
+      verifyAuthToken: (tok) => verifyAuthToken(tok, secret),
+    }
+  );
+
+  try {
+    // 1. Host creates room with authToken -> hydrates equipped cosmetics in lobby
+    manager.handleClientMessage('c1', {
+      type: 'CREATE_ROOM',
+      playerName: 'Host VIP',
+      tokenType: 'car',
+      maxPlayers: 2,
+      startingCash: 2_000_000,
+      fillBots: false,
+      authToken: token1,
+    });
+    await flushMicrotasks();
+
+    const c1Snap = latestByClient.get('c1');
+    assert.equal(c1Snap?.type, 'ROOM_SNAPSHOT');
+    if (!c1Snap || c1Snap.type !== 'ROOM_SNAPSHOT') return;
+    const roomCode = c1Snap.snapshot.roomCode;
+    assert.equal(c1Snap.snapshot.seats[0].accountUsername, 'host_vip');
+    assert.equal(c1Snap.snapshot.seats[0].cosmetics?.diceSkin, 'imperial_jade');
+    assert.equal(c1Snap.snapshot.seats[0].cosmetics?.vaultStyle, 'coins');
+
+    // 2. Guest joins without account, then links account mid-lobby via SYNC_ACCOUNT_SESSION
+    manager.handleClientMessage('c2', {
+      type: 'JOIN_ROOM',
+      roomCode,
+      playerName: 'Guest VIP',
+      tokenType: 'yacht',
+    });
+    const c2Joined = latestByClient.get('c2');
+    assert.equal(c2Joined?.type, 'ROOM_SNAPSHOT');
+    if (c2Joined?.type === 'ROOM_SNAPSHOT') {
+      assert.equal(c2Joined.snapshot.seats[1].cosmetics, undefined);
+    }
+
+    manager.handleClientMessage('c2', {
+      type: 'SYNC_ACCOUNT_SESSION',
+      authToken: token2,
+    });
+    await flushMicrotasks();
+
+    const afterSync = latestByClient.get('c1');
+    assert.equal(afterSync?.type, 'ROOM_SNAPSHOT');
+    if (afterSync?.type === 'ROOM_SNAPSHOT') {
+      assert.equal(afterSync.snapshot.seats[1].accountUsername, 'guest_vip');
+      assert.equal(afterSync.snapshot.seats[1].cosmetics?.hudFrame, 'emerald_jade');
+      assert.equal(
+        afterSync.snapshot.seats[1].cosmetics?.buildingTheme,
+        'indochine_heritage'
+      );
+    }
+
+    // 3. Start match -> player cosmetics copied onto match players, DICE_ROLLED includes diceSkin
+    markAllGuestsReady(manager, ['c2']);
+    manager.handleClientMessage('c1', { type: 'START_MATCH' });
+
+    const startSnap = latestByClient.get('c1');
+    assert.equal(startSnap?.type, 'ROOM_SNAPSHOT');
+    if (!startSnap || startSnap.type !== 'ROOM_SNAPSHOT') return;
+    assert.equal(startSnap.snapshot.match?.players[0].cosmetics?.diceSkin, 'imperial_jade');
+    assert.equal(startSnap.snapshot.match?.players[1].cosmetics?.hudFrame, 'emerald_jade');
+    assert.equal(
+      startSnap.snapshot.match?.players[1].cosmetics?.buildingTheme,
+      'indochine_heritage'
+    );
+
+    manager.handleClientMessage('c1', {
+      type: 'GAME_ACTION',
+      action: { kind: 'ROLL_DICE' },
+    });
+    const diceRolledEvt = (allByClient.get('c2') || []).find(
+      (m) => m.type === 'GAME_EVENT' && m.event.kind === 'DICE_ROLLED'
+    );
+    assert.ok(diceRolledEvt);
+    if (diceRolledEvt?.type === 'GAME_EVENT' && diceRolledEvt.event.kind === 'DICE_ROLLED') {
+      assert.equal(diceRolledEvt.event.diceSkin, 'imperial_jade');
+    }
+
+    // 4. Logout / SYNC_ACCOUNT_SESSION(null) during playing must NOT mutate locked match player cosmetics
+    manager.handleClientMessage('c1', {
+      type: 'SYNC_ACCOUNT_SESSION',
+      authToken: null,
+    });
+    const lockedSnap = latestByClient.get('c2');
+    if (lockedSnap?.type === 'ROOM_SNAPSHOT') {
+      assert.equal(lockedSnap.snapshot.match?.players[0].cosmetics?.diceSkin, 'imperial_jade');
+    }
+
+    // Re-attach host account before match concludes so reward settles for both players
+    manager.handleClientMessage('c1', {
+      type: 'SYNC_ACCOUNT_SESSION',
+      authToken: token1,
+    });
+    await flushMicrotasks();
+
+    // 5. Force turnCount >= 6 and trigger matchTimeLeft = 1 -> gameover & coin settlement
+    const roomsMap = (manager as unknown as {
+      rooms: Map<
+        string,
+        {
+          match: {
+            turnCount: number;
+            matchTimeLeft: number;
+            players: Array<{ cash: number }>;
+          } | null;
+        }
+      >;
+    }).rooms;
+    const activeMatch = roomsMap.get(roomCode)!.match!;
+    activeMatch.turnCount = 7;
+    activeMatch.players[0].cash = 3_500_000;
+    activeMatch.players[1].cash = 1_500_000;
+    activeMatch.matchTimeLeft = 1;
+    manager.tickOneSecond();
+    await flushMicrotasks();
+
+    const finalSnap = latestByClient.get('c1');
+    assert.equal(finalSnap?.type, 'ROOM_SNAPSHOT');
+    if (!finalSnap || finalSnap.type !== 'ROOM_SNAPSHOT') return;
+    assert.equal(finalSnap.snapshot.status, 'gameover');
+    const c1Reward =
+      finalSnap.snapshot.match?.matchCoinRewards?.[finalSnap.yourParticipantId];
+    assert.ok(c1Reward);
+    assert.equal(c1Reward.eligible, true);
+    assert.equal(c1Reward.baseCoins, 180);
+    assert.equal(c1Reward.dailyBonusCoins, 120);
+
+    const updatedAcc1 = await accountStore.findById(acc1.accountId);
+    const updatedAcc2 = await accountStore.findById(acc2.accountId);
+    assert.equal(updatedAcc1?.coins, 300); // 500 - 280 - 220 + 180 + 120
+    assert.equal(updatedAcc1?.stats.wins, 1);
+    assert.equal(updatedAcc2?.stats.matchesPlayed, 1);
+    assert.equal(updatedAcc2?.stats.wins, 0);
+  } finally {
+    manager.dispose();
+    await accountStore.close();
   }
 });

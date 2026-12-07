@@ -372,3 +372,132 @@ test('Render Voice Hardening: resolveRtcIceServers supports Metered and Cloudfla
     }
   );
 });
+
+test('Accounts & Shop REST API: register, cookie/bearer auth, catalog, purchase, equip loadout, and logout', async () => {
+  const srv = await startHttpTestServer();
+  try {
+    // 1. Catalog
+    const catRes = await fetch(`${srv.baseUrl}/api/cosmetics/catalog`);
+    assert.equal(catRes.status, 200);
+    const catJson = (await catRes.json()) as { items: Array<{ itemId: string }> };
+    assert.ok(catJson.items.some((i) => i.itemId === 'diceSkin:neon_crystal'));
+
+    // 2. Guest /api/auth/me returns null account
+    const guestMeRes = await fetch(`${srv.baseUrl}/api/auth/me`);
+    assert.equal(guestMeRes.status, 200);
+    const guestMeJson = (await guestMeRes.json()) as { account: unknown };
+    assert.equal(guestMeJson.account, null);
+
+    // 3. Unauthenticated purchase returns 401
+    const unauthBuyRes = await fetch(`${srv.baseUrl}/api/shop/purchase`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itemId: 'diceSkin:neon_crystal' }),
+    });
+    assert.equal(unauthBuyRes.status, 401);
+
+    // 4. Register creates account with 500 coins, sets HttpOnly cookie, and returns authToken
+    const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'http_ty_phu',
+        password: 'password123',
+        displayName: 'Đại Gia HTTP',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const setCookie = regRes.headers.get('set-cookie') || '';
+    assert.match(setCookie, /bt_auth_token=/);
+    const cookiePair = setCookie.split(';')[0];
+    const regJson = (await regRes.json()) as {
+      authToken: string;
+      account: { accountId: string; coins: number; displayName: string };
+    };
+    assert.ok(regJson.authToken);
+    assert.equal(regJson.account.coins, 500);
+    assert.equal(regJson.account.displayName, 'Đại Gia HTTP');
+
+    // 5. Cookie auth works on /api/auth/me
+    const cookieMeRes = await fetch(`${srv.baseUrl}/api/auth/me`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(cookieMeRes.status, 200);
+    const cookieMeJson = (await cookieMeRes.json()) as {
+      account: { accountId: string } | null;
+    };
+    assert.equal(cookieMeJson.account?.accountId, regJson.account.accountId);
+
+    // 6. Wrong login -> 401, correct login -> 200
+    const badLoginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'http_ty_phu', password: 'wrong' }),
+    });
+    assert.equal(badLoginRes.status, 401);
+
+    const loginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'http_ty_phu', password: 'password123' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const loginJson = (await loginRes.json()) as { authToken: string };
+    const bearer = `Bearer ${loginJson.authToken}`;
+
+    // 7. Purchase neon_crystal (420 Xu) -> 80 Xu remaining
+    const buyRes = await fetch(`${srv.baseUrl}/api/shop/purchase`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: bearer,
+      },
+      body: JSON.stringify({ itemId: 'diceSkin:neon_crystal' }),
+    });
+    assert.equal(buyRes.status, 200);
+    const buyJson = (await buyRes.json()) as {
+      account: { coins: number; unlockedItems: string[] };
+    };
+    assert.equal(buyJson.account.coins, 80);
+    assert.ok(buyJson.account.unlockedItems.includes('diceSkin:neon_crystal'));
+
+    // 8. Equipping unowned item returns 403
+    const unownedEquipRes = await fetch(`${srv.baseUrl}/api/account/loadout`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: bearer,
+      },
+      body: JSON.stringify({ loadout: { diceSkin: 'gold_9999' } }),
+    });
+    assert.equal(unownedEquipRes.status, 403);
+
+    // 9. Equipping owned item succeeds
+    const equipRes = await fetch(`${srv.baseUrl}/api/account/loadout`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: bearer,
+      },
+      body: JSON.stringify({
+        loadout: {
+          diceSkin: 'neon_crystal',
+          titleId: 'rookie_tycoon',
+        },
+      }),
+    });
+    assert.equal(equipRes.status, 200);
+    const equipJson = (await equipRes.json()) as {
+      account: { loadout: { diceSkin: string; titleId: string } };
+    };
+    assert.equal(equipJson.account.loadout.diceSkin, 'neon_crystal');
+    assert.equal(equipJson.account.loadout.titleId, 'rookie_tycoon');
+
+    // 10. Logout clears cookie
+    const logoutRes = await fetch(`${srv.baseUrl}/api/auth/logout`, { method: 'POST' });
+    assert.equal(logoutRes.status, 200);
+    assert.match(logoutRes.headers.get('set-cookie') || '', /Max-Age=0/);
+  } finally {
+    await srv.close();
+  }
+});

@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import { CHARACTER_PERSONAS } from '../game/avatarLogic';
 import { BOARD_TILES, CHANCE_CARDS } from '../game/boardData';
 import {
+  DEFAULT_COSMETIC_LOADOUT,
+  sanitizeCosmeticLoadout,
+  type MatchCoinRewardSummary,
+  type PlayerCosmeticLoadout,
+} from '../game/cosmetics';
+import {
   BoardTauntKind,
   BotDifficulty,
   ChatChannel,
@@ -110,6 +116,8 @@ import {
   TurnPhase,
 } from '../game/types';
 import { generateOfflineBotQuip } from '../game/visualTheme';
+import type { AccountStore } from './accountStore';
+import type { AuthTokenClaims } from './authService';
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ALL_TOKENS: TokenArchetype[] = ['car', 'yacht', 'jet', 'crown'];
@@ -226,6 +234,10 @@ interface HumanSeatRecord {
   playerId: number | null;
   ready: boolean;
   micEnabled: boolean;
+  accountId: string | null;
+  accountUsername: string | null;
+  cosmetics: PlayerCosmeticLoadout;
+  authSyncSeq: number;
 }
 
 interface SpectatorRecord {
@@ -236,6 +248,10 @@ interface SpectatorRecord {
   connected: boolean;
   disconnectedAt: number | null;
   micEnabled: boolean;
+  accountId: string | null;
+  accountUsername: string | null;
+  cosmetics: PlayerCosmeticLoadout;
+  authSyncSeq: number;
 }
 
 type RoomParticipantLookup =
@@ -269,6 +285,7 @@ interface MatchRecord {
   matchWinnerResult: MatchWinnerResult | null;
   statsByPlayerId: Record<number, PlayerMatchStats>;
   postMatchAwards: PostMatchAward[];
+  matchCoinRewards: Record<string, MatchCoinRewardSummary>;
   seriesRecorded: boolean;
   logs: GameLogEntry[];
   landingCueText: string | null;
@@ -328,6 +345,8 @@ export interface OnlineRoomManagerOptions {
   enableTickInterval?: boolean;
   generateBotQuip?: (payload: BotQuipPayload) => Promise<string | null>;
   diceRng?: () => [number, number];
+  accountStore?: AccountStore;
+  verifyAuthToken?: (token: string) => AuthTokenClaims | null;
 }
 
 export class OnlineRoomManager {
@@ -341,6 +360,8 @@ export class OnlineRoomManager {
   private readonly timingScale: number;
   private readonly generateBotQuip?: (payload: BotQuipPayload) => Promise<string | null>;
   private readonly diceRng: () => [number, number];
+  private readonly accountStore?: AccountStore;
+  private readonly verifyAuthToken?: (token: string) => AuthTokenClaims | null;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
@@ -351,6 +372,8 @@ export class OnlineRoomManager {
     this.sendMessage = sendMessage;
     this.timingScale = options.timingScale ?? 1;
     this.generateBotQuip = options.generateBotQuip;
+    this.accountStore = options.accountStore;
+    this.verifyAuthToken = options.verifyAuthToken;
     this.diceRng =
       options.diceRng ??
       (() => [Math.floor(Math.random() * 6) + 1, Math.floor(Math.random() * 6) + 1]);
@@ -601,6 +624,9 @@ export class OnlineRoomManager {
       isHost: false,
       ready: false,
       micEnabled: s.micEnabled,
+      ...(s.accountId
+        ? { accountUsername: s.accountUsername, cosmetics: { ...s.cosmetics } }
+        : {}),
     }));
   }
 
@@ -619,6 +645,9 @@ export class OnlineRoomManager {
         isHost: h.seatIndex === room.hostSeatIndex,
         ready: h.seatIndex === room.hostSeatIndex ? true : h.ready,
         micEnabled: h.micEnabled,
+        ...(h.accountId
+          ? { accountUsername: h.accountUsername, cosmetics: { ...h.cosmetics } }
+          : {}),
       }));
     return [...seated, ...this.buildSpectatorsList(room)];
   }
@@ -765,6 +794,9 @@ export class OnlineRoomManager {
           isHost: s === room.hostSeatIndex,
           ready: s === room.hostSeatIndex ? true : human.ready,
           teamId,
+          ...(human.accountId
+            ? { accountUsername: human.accountUsername, cosmetics: { ...human.cosmetics } }
+            : {}),
         });
       } else {
         const tok = freeTokens[freeTokenIdx++] || ALL_TOKENS[s % ALL_TOKENS.length];
@@ -811,6 +843,9 @@ export class OnlineRoomManager {
           debtReturnToPlayerIndex: room.match.debtReturnToPlayerIndex,
           matchWinnerResult: room.match.matchWinnerResult,
           postMatchAwards: room.match.postMatchAwards.map((award) => ({ ...award })),
+          ...(Object.keys(room.match.matchCoinRewards).length > 0
+            ? { matchCoinRewards: { ...room.match.matchCoinRewards } }
+            : {}),
           logs: room.match.logs,
           landingCueText: room.match.landingCueText,
         }
@@ -949,6 +984,121 @@ export class OnlineRoomManager {
     match.logs = [{ id, turn: match.turnCount, text, playerColor, tone }, ...match.logs.slice(0, 29)];
   }
 
+  private findRoomParticipantRecord(
+    room: RoomRecord,
+    participantId: string
+  ): HumanSeatRecord | SpectatorRecord | null {
+    return (
+      room.humans.find((h) => h.participantId === participantId && !h.explicitlyLeft) ??
+      room.spectators.find((s) => s.participantId === participantId) ??
+      null
+    );
+  }
+
+  private applyParticipantAuthToken(
+    room: RoomRecord,
+    participantId: string,
+    authToken: string | null | undefined
+  ): { accountId: string; seq: number } | null {
+    const target = this.findRoomParticipantRecord(room, participantId);
+    if (!target) return null;
+
+    target.authSyncSeq += 1;
+    const seq = target.authSyncSeq;
+
+    if (!authToken || typeof authToken !== 'string' || !this.verifyAuthToken) {
+      target.accountId = null;
+      target.accountUsername = null;
+      if (room.status !== 'playing') {
+        target.cosmetics = { ...DEFAULT_COSMETIC_LOADOUT };
+      }
+      return null;
+    }
+
+    const claims = this.verifyAuthToken(authToken);
+    if (!claims) {
+      target.accountId = null;
+      target.accountUsername = null;
+      if (room.status !== 'playing') {
+        target.cosmetics = { ...DEFAULT_COSMETIC_LOADOUT };
+      }
+      return null;
+    }
+
+    target.accountId = claims.accountId;
+    target.accountUsername = claims.username;
+    if (!this.accountStore) {
+      return null;
+    }
+    return { accountId: claims.accountId, seq };
+  }
+
+  private async hydrateParticipantAccount(
+    room: RoomRecord,
+    participantId: string,
+    accountId: string,
+    seq: number
+  ): Promise<void> {
+    if (!this.accountStore) return;
+    try {
+      const profile = await this.accountStore.findById(accountId);
+      if (this.disposed || this.rooms.get(room.roomCode) !== room) return;
+      const target = this.findRoomParticipantRecord(room, participantId);
+      if (!target || target.authSyncSeq !== seq || target.accountId !== accountId) {
+        return;
+      }
+      if (!profile) {
+        target.accountId = null;
+        target.accountUsername = null;
+        if (room.status !== 'playing') {
+          target.cosmetics = { ...DEFAULT_COSMETIC_LOADOUT };
+        }
+        this.broadcastSnapshot(room);
+        return;
+      }
+      target.accountUsername = profile.username;
+      target.cosmetics = sanitizeCosmeticLoadout(profile.loadout, profile.unlockedItems);
+      this.broadcastSnapshot(room);
+    } catch {
+      // Ignore transient profile hydration errors; participant falls back to default cosmetics
+    }
+  }
+
+  private async settleParticipantMatchCoins(
+    room: RoomRecord,
+    match: MatchRecord,
+    matchKey: string,
+    participantId: string,
+    accountId: string,
+    params: {
+      turnCount: number;
+      rankIndex: number;
+      isTeamMode: boolean;
+      isTeamWinner: boolean;
+      humanCount: number;
+      awardsCount: number;
+      wonMatch: boolean;
+    }
+  ): Promise<void> {
+    if (!this.accountStore) return;
+    try {
+      const res = await this.accountStore.settleMatchReward({
+        accountId,
+        matchKey,
+        ...params,
+      });
+      if (this.disposed || this.rooms.get(room.roomCode) !== room || room.match !== match) {
+        return;
+      }
+      if (res.applied) {
+        match.matchCoinRewards[participantId] = res.reward;
+        this.broadcastSnapshot(room);
+      }
+    } catch {
+      // Non-fatal: match result already finalized
+    }
+  }
+
   public handleClientMessage(clientId: string, msg: ClientToServerMessage): void {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string') {
       this.sendError(clientId, 'BAD_MESSAGE', 'Định dạng thông điệp không hợp lệ.');
@@ -992,6 +1142,10 @@ export class OnlineRoomManager {
         playerId: null,
         ready: true,
         micEnabled: false,
+        accountId: null,
+        accountUsername: null,
+        cosmetics: { ...DEFAULT_COSMETIC_LOADOUT },
+        authSyncSeq: 0,
       };
 
       const room: RoomRecord = {
@@ -1028,6 +1182,7 @@ export class OnlineRoomManager {
 
       this.rooms.set(roomCode, room);
       this.clientSessions.set(clientId, { roomCode, sessionToken });
+      const pendingHydrate = this.applyParticipantAuthToken(room, participantId, msg.authToken);
 
       this.sendMessage(clientId, {
         type: 'ROOM_JOINED',
@@ -1038,6 +1193,14 @@ export class OnlineRoomManager {
         yourPlayerId: null,
         snapshot: this.buildRoomSnapshot(room, participantId),
       });
+      if (pendingHydrate) {
+        void this.hydrateParticipantAccount(
+          room,
+          participantId,
+          pendingHydrate.accountId,
+          pendingHydrate.seq
+        );
+      }
       return;
     }
 
@@ -1062,6 +1225,10 @@ export class OnlineRoomManager {
         existingSeat.connected = true;
         existingSeat.disconnectedAt = null;
         this.clearCleanupTimer(room);
+        const pendingHydrate =
+          msg.authToken !== undefined
+            ? this.applyParticipantAuthToken(room, existingSeat.participantId, msg.authToken)
+            : null;
         this.sendMessage(clientId, {
           type: 'ROOM_JOINED',
           roomCode: room.roomCode,
@@ -1071,6 +1238,14 @@ export class OnlineRoomManager {
           yourPlayerId: existingSeat.playerId,
           snapshot: this.buildRoomSnapshot(room, existingSeat.participantId),
         });
+        if (pendingHydrate) {
+          void this.hydrateParticipantAccount(
+            room,
+            existingSeat.participantId,
+            pendingHydrate.accountId,
+            pendingHydrate.seq
+          );
+        }
         return;
       }
 
@@ -1079,6 +1254,14 @@ export class OnlineRoomManager {
         existingSpectator.connected = true;
         existingSpectator.disconnectedAt = null;
         this.clearCleanupTimer(room);
+        const pendingHydrate =
+          msg.authToken !== undefined
+            ? this.applyParticipantAuthToken(
+                room,
+                existingSpectator.participantId,
+                msg.authToken
+              )
+            : null;
         this.sendMessage(clientId, {
           type: 'ROOM_JOINED',
           roomCode: room.roomCode,
@@ -1088,6 +1271,14 @@ export class OnlineRoomManager {
           yourPlayerId: null,
           snapshot: this.buildRoomSnapshot(room, existingSpectator.participantId),
         });
+        if (pendingHydrate) {
+          void this.hydrateParticipantAccount(
+            room,
+            existingSpectator.participantId,
+            pendingHydrate.accountId,
+            pendingHydrate.seq
+          );
+        }
         return;
       }
 
@@ -1133,12 +1324,21 @@ export class OnlineRoomManager {
           playerId: null,
           ready: freeSeat === room.hostSeatIndex,
           micEnabled: false,
+          accountId: null,
+          accountUsername: null,
+          cosmetics: { ...DEFAULT_COSMETIC_LOADOUT },
+          authSyncSeq: 0,
         };
 
         room.humans.push(joiner);
         this.promoteConnectedHostIfNeeded(room);
         joiner.ready = joiner.seatIndex === room.hostSeatIndex;
         this.clientSessions.set(clientId, { roomCode: room.roomCode, sessionToken });
+        const pendingHydrate = this.applyParticipantAuthToken(
+          room,
+          participantId,
+          msg.authToken
+        );
 
         this.sendMessage(clientId, {
           type: 'ROOM_JOINED',
@@ -1150,6 +1350,14 @@ export class OnlineRoomManager {
           snapshot: this.buildRoomSnapshot(room, participantId),
         });
         this.broadcastSnapshot(room);
+        if (pendingHydrate) {
+          void this.hydrateParticipantAccount(
+            room,
+            participantId,
+            pendingHydrate.accountId,
+            pendingHydrate.seq
+          );
+        }
         return;
       }
 
@@ -1175,9 +1383,14 @@ export class OnlineRoomManager {
         connected: true,
         disconnectedAt: null,
         micEnabled: false,
+        accountId: null,
+        accountUsername: null,
+        cosmetics: { ...DEFAULT_COSMETIC_LOADOUT },
+        authSyncSeq: 0,
       };
       room.spectators.push(spectator);
       this.clientSessions.set(clientId, { roomCode: room.roomCode, sessionToken });
+      const pendingHydrate = this.applyParticipantAuthToken(room, participantId, msg.authToken);
 
       this.sendMessage(clientId, {
         type: 'ROOM_JOINED',
@@ -1189,6 +1402,14 @@ export class OnlineRoomManager {
         snapshot: this.buildRoomSnapshot(room, participantId),
       });
       this.broadcastSnapshot(room);
+      if (pendingHydrate) {
+        void this.hydrateParticipantAccount(
+          room,
+          participantId,
+          pendingHydrate.accountId,
+          pendingHydrate.seq
+        );
+      }
       return;
     }
 
@@ -1237,6 +1458,10 @@ export class OnlineRoomManager {
         roomCode: room.roomCode,
         sessionToken: record.sessionToken,
       });
+      const pendingHydrate =
+        msg.authToken !== undefined
+          ? this.applyParticipantAuthToken(room, record.participantId, msg.authToken)
+          : null;
 
       if (found.kind === 'human') {
         const seat = found.seat;
@@ -1289,6 +1514,14 @@ export class OnlineRoomManager {
         });
       }
       this.broadcastSnapshot(room);
+      if (pendingHydrate) {
+        void this.hydrateParticipantAccount(
+          room,
+          record.participantId,
+          pendingHydrate.accountId,
+          pendingHydrate.seq
+        );
+      }
       return;
     }
 
@@ -1468,6 +1701,10 @@ export class OnlineRoomManager {
           playerId: null,
           ready: targetSeatIndex === room.hostSeatIndex,
           micEnabled: spectator.micEnabled,
+          accountId: spectator.accountId,
+          accountUsername: spectator.accountUsername,
+          cosmetics: { ...spectator.cosmetics },
+          authSyncSeq: spectator.authSyncSeq,
         };
         room.humans.push(newSeat);
         this.promoteConnectedHostIfNeeded(room);
@@ -1563,6 +1800,10 @@ export class OnlineRoomManager {
         connected: mover.connected,
         disconnectedAt: mover.disconnectedAt,
         micEnabled: mover.micEnabled,
+        accountId: mover.accountId,
+        accountUsername: mover.accountUsername,
+        cosmetics: { ...mover.cosmetics },
+        authSyncSeq: mover.authSyncSeq,
       });
       if (room.matchMode === 'TEAMS_2V2') {
         room.teamChatHistory = { 0: [], 1: [] };
@@ -2060,6 +2301,10 @@ export class OnlineRoomManager {
         playerId: targetPlayer.id,
         ready: true,
         micEnabled: requester.micEnabled,
+        accountId: requester.accountId,
+        accountUsername: requester.accountUsername,
+        cosmetics: { ...requester.cosmetics },
+        authSyncSeq: requester.authSyncSeq,
       };
       room.humans.push(newSeat);
 
@@ -2505,6 +2750,32 @@ export class OnlineRoomManager {
       return;
     }
 
+    if (msg.type === 'SYNC_ACCOUNT_SESSION') {
+      if (msg.authToken !== null && typeof msg.authToken !== 'string') {
+        this.sendError(clientId, 'BAD_MESSAGE', 'Mã phiên tài khoản không hợp lệ.');
+        return;
+      }
+      const targetParticipantId =
+        participant.kind === 'human'
+          ? participant.seat.participantId
+          : participant.spectator.participantId;
+      const pendingHydrate = this.applyParticipantAuthToken(
+        room,
+        targetParticipantId,
+        msg.authToken
+      );
+      this.broadcastSnapshot(room);
+      if (pendingHydrate) {
+        void this.hydrateParticipantAccount(
+          room,
+          targetParticipantId,
+          pendingHydrate.accountId,
+          pendingHydrate.seq
+        );
+      }
+      return;
+    }
+
     if (msg.type === 'GAME_ACTION') {
       if (participant.kind !== 'human') {
         this.sendError(clientId, 'INVALID_STATE', 'Khán giả không thể điều khiển hành động trong ván đấu.');
@@ -2786,6 +3057,7 @@ export class OnlineRoomManager {
           rerollCharges: room.tacticalDiceEnabled ? DEFAULT_REROLL_CHARGES : 0,
           onlineConnected: h.connected,
           onlineBotTakeover: false,
+          ...(h.accountId ? { cosmetics: { ...h.cosmetics } } : {}),
         });
       } else if (room.fillBots) {
         const id = players.length;
@@ -2869,6 +3141,7 @@ export class OnlineRoomManager {
       matchWinnerResult: null,
       statsByPlayerId,
       postMatchAwards: [],
+      matchCoinRewards: {},
       seriesRecorded: false,
       logs: initLogs,
       landingCueText: null,
@@ -3317,7 +3590,15 @@ export class OnlineRoomManager {
     match.lastDice = [die1, die2];
     match.lastDiceSum = sum;
     this.setTurnPhase(match, 'ROLLING_DICE');
-    this.emitVisualEvent(room, { kind: 'DICE_ROLLED', playerId: player.id, die1, die2 });
+    this.emitVisualEvent(room, {
+      kind: 'DICE_ROLLED',
+      playerId: player.id,
+      die1,
+      die2,
+      ...(player.cosmetics?.diceSkin && player.cosmetics.diceSkin !== 'classic'
+        ? { diceSkin: player.cosmetics.diceSkin }
+        : {}),
+    });
     this.broadcastSnapshot(room);
 
     if (!(await this.waitRoomBeat(room, 1450, epoch))) return;
@@ -3387,7 +3668,15 @@ export class OnlineRoomManager {
       player.color,
       'highlight'
     );
-    this.emitVisualEvent(room, { kind: 'DICE_ROLLED', playerId: player.id, die1, die2 });
+    this.emitVisualEvent(room, {
+      kind: 'DICE_ROLLED',
+      playerId: player.id,
+      die1,
+      die2,
+      ...(player.cosmetics?.diceSkin && player.cosmetics.diceSkin !== 'classic'
+        ? { diceSkin: player.cosmetics.diceSkin }
+        : {}),
+    });
     this.broadcastSnapshot(room);
 
     if (!(await this.waitRoomBeat(room, 1450, epoch))) return;
@@ -4948,6 +5237,58 @@ export class OnlineRoomManager {
       'highlight'
     );
     this.broadcastSnapshot(room);
+
+    const matchKey = `${room.roomCode}:${room.matchEpoch}`;
+    const participatingHumans = room.humans.filter(
+      (h) => !h.explicitlyLeft && h.playerId !== null
+    );
+    const humanCount = participatingHumans.length;
+
+    if (this.accountStore && participatingHumans.some((h) => h.accountId)) {
+      const ffaRanked =
+        match.matchMode === 'TEAMS_2V2'
+          ? []
+          : rankPlayersForVictory(
+              match.players,
+              match.properties,
+              result.winner.id,
+              match.matchMode,
+              result.winningTeamId,
+              result.effectiveNetWorthByPlayerId,
+              result.effectiveCashByPlayerId
+            );
+      const winningTeamId = result.winningTeamId ?? result.winner.teamId;
+
+      for (const h of participatingHumans) {
+        if (!h.accountId || h.playerId === null) continue;
+        const player = match.players.find((p) => p.id === h.playerId);
+        if (!player) continue;
+        const isTeamMode = match.matchMode === 'TEAMS_2V2';
+        const isTeamWinner = Boolean(
+          isTeamMode && winningTeamId !== undefined && player.teamId === winningTeamId
+        );
+        const ffaIdx = ffaRanked.findIndex((p) => p.id === h.playerId);
+        const rankIndex = isTeamMode
+          ? isTeamWinner
+            ? 0
+            : 1
+          : ffaIdx >= 0
+            ? ffaIdx
+            : Math.max(0, match.players.length - 1);
+        const wonMatch = isTeamMode ? isTeamWinner : rankIndex === 0;
+        const awardsCount = match.postMatchAwards.filter((a) => a.playerId === h.playerId).length;
+
+        void this.settleParticipantMatchCoins(room, match, matchKey, h.participantId, h.accountId, {
+          turnCount: match.turnCount,
+          rankIndex,
+          isTeamMode,
+          isTeamWinner,
+          humanCount,
+          awardsCount,
+          wonMatch,
+        });
+      }
+    }
   }
 
   private checkVictory(room: RoomRecord): boolean {
