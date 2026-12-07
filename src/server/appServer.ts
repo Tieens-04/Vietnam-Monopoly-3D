@@ -619,15 +619,29 @@ export async function createAppServer(
     Boolean(process.env.NODE_TEST_CONTEXT) ||
     process.argv.some((arg) => arg.includes('.test.'));
 
-  const accountStore: AccountStore =
+  const localAccountFilePath = path.resolve(process.cwd(), '.data', 'accounts.json');
+  let accountStore: AccountStore =
     options.accountStore ??
     (isTestRuntime
       ? new LocalFileAccountStore(null)
       : createAccountStore({
           mongoUri: process.env.MONGODB_URI,
-          localFilePath: path.resolve(process.cwd(), '.data', 'accounts.json'),
+          localFilePath: localAccountFilePath,
         }));
-  await accountStore.init();
+  try {
+    await accountStore.init();
+  } catch (err) {
+    if (options.accountStore || accountStore.backendKind !== 'mongodb') {
+      throw err;
+    }
+    console.error(
+      '[accounts] MongoDB connection failed on startup; falling back to local file store:',
+      err instanceof Error ? err.message : err
+    );
+    await accountStore.close().catch(() => {});
+    accountStore = new LocalFileAccountStore(localAccountFilePath);
+    await accountStore.init();
+  }
 
   const tokenSecret = resolveAuthTokenSecret(options.authTokenSecret);
   const httpServer = http.createServer(app);
