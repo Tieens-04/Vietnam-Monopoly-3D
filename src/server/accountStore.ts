@@ -487,12 +487,17 @@ export class MongoAccountStore implements AccountStore {
       const client = new MongoClient(this.uri, {
         serverSelectionTimeoutMS: 8000,
       });
-      await client.connect();
-      const db = client.db();
-      const col = db.collection<MongoAccountDocument>('accounts');
-      await col.createIndex({ usernameLower: 1 }, { unique: true });
-      this.client = client;
-      this.collection = col;
+      try {
+        await client.connect();
+        const db = client.db();
+        const col = db.collection<MongoAccountDocument>('accounts');
+        await col.createIndex({ usernameLower: 1 }, { unique: true });
+        this.client = client;
+        this.collection = col;
+      } catch (err) {
+        await client.close().catch(() => {});
+        throw err;
+      }
     })();
 
     try {
