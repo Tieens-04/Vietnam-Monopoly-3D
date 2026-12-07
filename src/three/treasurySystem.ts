@@ -313,6 +313,20 @@ function createVaultContactShadowTexture(): THREE.CanvasTexture {
   return new THREE.CanvasTexture(canvas);
 }
 
+function getVaultStyleFeltHex(style: CurrencyStyleId): number {
+  switch (style) {
+    case 'cash':
+      return 0x064e3b;
+    case 'coins':
+      return 0x4c1d3d;
+    case 'bullion':
+      return 0x1c1917;
+    case 'mixed':
+    default:
+      return 0x17324d;
+  }
+}
+
 function buildVaultTrayMesh(
   slotIndex: number,
   shadowTex: THREE.Texture,
@@ -754,7 +768,7 @@ export function createTreasurySystem(
         tray.accentBarMat.color.set(player.color);
         tray.accentBarMat.emissive.set(player.color);
         tray.accentBarMat.emissiveIntensity = isAct ? 0.72 : 0.28;
-        tray.feltMat.color.setHex(0x17324d);
+        tray.feltMat.color.setHex(getVaultStyleFeltHex(playerVaultStyle));
         appendTrayUnits(
           slot,
           player.cash,
@@ -1243,4 +1257,175 @@ export function createTreasurySystem(
     setQualityProfile,
     dispose,
   };
+}
+
+/**
+ * Builds a centered, standalone 3D Vault Tray diorama populated with decomposed currency
+ * units for live Shop inspection across all 4 `CurrencyStyleId` styles.
+ */
+export function createVaultPreviewDiorama(
+  style: CurrencyStyleId,
+  ownerHex = '#F5B800',
+  demoCash = 2_450_000,
+  maxAnisotropy = 4
+): { group: THREE.Group; dispose: () => void } {
+  const group = new THREE.Group();
+  const shadowTex = createVaultContactShadowTexture();
+  const billTex = createNeutralPolymerBillTexture(maxAnisotropy);
+  const { map: coinMap, bumpMap: coinBump } = createEmbossedCoinTextures(maxAnisotropy);
+  const bullionBump = createBullionHallmarkBumpTexture(maxAnisotropy);
+  const chipTex = createCasinoChipTexture(maxAnisotropy);
+
+  const trayBaseMat = new THREE.MeshStandardMaterial({
+    color: style === 'bullion' ? 0x0f172a : 0x1e293b,
+    roughness: 0.42,
+    metalness: 0.36,
+  });
+  const goldRimMat = new THREE.MeshStandardMaterial({
+    color: style === 'coins' ? 0xf59e0b : 0xfbbf24,
+    roughness: 0.24,
+    metalness: 0.68,
+  });
+
+  const tray = buildVaultTrayMesh(0, shadowTex, trayBaseMat, goldRimMat, false);
+  tray.root.position.set(0, 0, 0);
+  tray.root.rotation.set(0, 0, 0);
+  tray.root.scale.setScalar(1);
+  tray.accentBarMat.color.set(ownerHex);
+  tray.accentBarMat.emissive.set(ownerHex);
+  tray.accentBarMat.emissiveIntensity = 0.62;
+  tray.feltMat.color.setHex(getVaultStyleFeltHex(style));
+  group.add(tray.root);
+
+  const billGeo = new THREE.BoxGeometry(0.54, 0.116, 0.3);
+  const billMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: billTex,
+    roughness: 0.52,
+    metalness: 0.08,
+  });
+
+  const coinGeo = new THREE.CylinderGeometry(0.165, 0.165, 0.076, 20);
+  const coinMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: coinMap,
+    bumpMap: coinBump,
+    bumpScale: 0.016,
+    roughness: 0.24,
+    metalness: 0.68,
+    clearcoat: 0.55,
+  });
+
+  const bullionGeo = new THREE.CylinderGeometry(0.158, 0.208, 0.136, 4);
+  bullionGeo.rotateY(Math.PI / 4);
+  bullionGeo.scale(1.68, 1.0, 0.9);
+  const bullionMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    bumpMap: bullionBump,
+    bumpScale: 0.018,
+    roughness: 0.18,
+    metalness: 0.78,
+    clearcoat: 0.8,
+  });
+
+  const chipGeo = new THREE.CylinderGeometry(0.165, 0.165, 0.068, 20);
+  const chipMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: chipTex,
+    roughness: 0.34,
+    metalness: 0.12,
+    clearcoat: 0.65,
+  });
+
+  const units = decomposeCashToVisualUnits(demoCash, style);
+  const byCat: Record<VaultMeshCategory, typeof units> = {
+    bill: [],
+    coin: [],
+    bullion: [],
+    chip: [],
+  };
+  for (const u of units) {
+    byCat[u.meshCategory].push(u);
+  }
+
+  const instancedPools: THREE.InstancedMesh[] = [];
+  const mat4 = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const scale = new THREE.Vector3(1, 1, 1);
+  const col = new THREE.Color();
+
+  const populatePool = (
+    list: typeof units,
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material
+  ) => {
+    if (list.length === 0) return;
+    const im = new THREE.InstancedMesh(geo, mat, list.length);
+    im.castShadow = true;
+    im.receiveShadow = true;
+    list.forEach((u, idx) => {
+      euler.set(0, u.rotY, 0);
+      quat.setFromEuler(euler);
+      pos.set(u.localX, u.localY, u.localZ);
+      mat4.compose(pos, quat, scale);
+      im.setMatrixAt(idx, mat4);
+      im.setColorAt(idx, col.set(u.colorHex));
+    });
+    im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    group.add(im);
+    instancedPools.push(im);
+  };
+
+  populatePool(byCat.bill, billGeo, billMat);
+  populatePool(byCat.coin, coinGeo, coinMat);
+  populatePool(byCat.bullion, bullionGeo, bullionMat);
+  populatePool(byCat.chip, chipGeo, chipMat);
+
+  const dispose = (): void => {
+    group.removeFromParent();
+    shadowTex.dispose();
+    billTex.dispose();
+    coinMap.dispose();
+    coinBump.dispose();
+    bullionBump.dispose();
+    chipTex.dispose();
+
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    tray.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+          disposedGeos.add(obj.geometry);
+          obj.geometry.dispose();
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m && !disposedMats.has(m)) {
+            disposedMats.add(m);
+            m.dispose();
+          }
+        }
+      }
+    });
+    for (const im of instancedPools) {
+      im.dispose();
+    }
+    trayBaseMat.dispose();
+    goldRimMat.dispose();
+    tray.accentBarMat.dispose();
+    tray.feltMat.dispose();
+    billGeo.dispose();
+    billMat.dispose();
+    coinGeo.dispose();
+    coinMat.dispose();
+    bullionGeo.dispose();
+    bullionMat.dispose();
+    chipGeo.dispose();
+    chipMat.dispose();
+  };
+
+  return { group, dispose };
 }
