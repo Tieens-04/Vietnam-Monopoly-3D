@@ -45,6 +45,15 @@
     font-family: var(--font-body);
     color: var(--text-ink);
     overflow-wrap: break-word;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  [role='button'],
+  a,
+  summary {
+    touch-action: manipulation;
   }
 
   #root {

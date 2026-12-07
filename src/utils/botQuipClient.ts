@@ -1,5 +1,6 @@
 import { BotQuipPayload } from '../game/types';
 import { generateOfflineBotQuip } from '../game/visualTheme';
+import { resolveApiUrl } from './serverOrigin';
 
 export interface BotQuipResponse {
   quip: string;
@@ -23,7 +24,7 @@ export async function fetchBotQuip(
   signal?: AbortSignal
 ): Promise<string> {
   try {
-    const response = await fetch('/api/bot-quip', {
+    const response = await fetch(resolveApiUrl('/api/bot-quip'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

@@ -1,0 +1,42 @@
+{
+  "id": "/",
+  "name": "Cờ Tỷ Phú Việt Nam 3D",
+  "short_name": "Cờ Tỷ Phú 3D",
+  "description": "Trò chơi Cờ Tỷ Phú 3D phong cách Low-Poly Isometric với 32 ô địa danh Việt Nam, Bot AI thông minh và đấu Online cùng bạn bè.",
+  "lang": "vi",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#e8dfd1",
+  "theme_color": "#182232",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Chơi Ngay (Đấu với Bot)",
+      "short_name": "Chơi Nhanh",
+      "url": "/?autostart=1&players=4"
+    }
+  ]
+}

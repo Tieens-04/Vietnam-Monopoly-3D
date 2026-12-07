@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { RoomParticipantSummary } from '../game/onlineTypes';
+import { triggerHaptic, useIsCoarsePointer } from '../utils/mobileHelpers';
 import type { VoiceInputMode, VoiceMeshSnapshot } from '../utils/voiceMeshClient';
 
 export interface VoiceControlBarProps {
@@ -88,6 +89,7 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
 }) => {
   const [localPopoverOpen, setLocalPopoverOpen] = useState(false);
   const [stalledConnectionWarning, setStalledConnectionWarning] = useState(false);
+  const isCoarsePointer = useIsCoarsePointer();
   const isControlledPopover = controlledPopoverOpen !== undefined;
   const popoverOpen = isControlledPopover ? controlledPopoverOpen : localPopoverOpen;
   const popoverOpenRef = useRef(popoverOpen);
@@ -370,7 +372,13 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
   const handleMicPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
     if (voiceState.inputMode !== 'push_to_talk') return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Ignore synthetic pointer events without active pointerId
+    }
     pointerPttActiveRef.current = true;
+    triggerHaptic('light');
     if (!keyboardPttActiveRef.current) {
       onSetPushToTalkPressedRef.current(true);
     }
@@ -385,6 +393,11 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
     if (!keyboardPttActiveRef.current) {
       onSetPushToTalkPressedRef.current(false);
     }
+  };
+
+  const handleMicPointerLeave = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (event.pointerType !== 'mouse') return;
+    handleMicPointerRelease();
   };
 
   const micButtonAriaLabel = isPttMode
@@ -455,7 +468,7 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
             onPointerDown={handleMicPointerDown}
             onPointerUp={handleMicPointerRelease}
             onPointerCancel={handleMicPointerRelease}
-            onPointerLeave={handleMicPointerRelease}
+            onPointerLeave={handleMicPointerLeave}
             className={`bt-utility-rail-btn relative z-10 h-11 w-11 rounded-xl flex items-center justify-center cursor-pointer select-none touch-none transition-all ${
               isMicActive ? 'bt-btn-green' : 'bt-float-circle-cyan'
             } ${speakingRingClass}`}
@@ -465,9 +478,14 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
             ) : (
               <MicOff className="h-5 w-5 stroke-[2.2] text-[#525e73]" aria-hidden="true" />
             )}
-            {isPttMode && (
+            {isPttMode && !isCoarsePointer && (
               <span className="pointer-events-none absolute -bottom-1 -right-1 px-1 py-[0.5px] rounded-md bg-[#182232] border border-white text-[8px] font-black text-white leading-tight">
                 V
+              </span>
+            )}
+            {isPttMode && isCoarsePointer && (
+              <span className="pointer-events-none absolute -bottom-1 -right-1 px-1 py-[0.5px] rounded-md bg-[#182232] border border-white text-[7.5px] font-black text-white leading-tight">
+                GIỮ
               </span>
             )}
             {hasPermissionWarning && (
@@ -521,7 +539,7 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
             onPointerDown={handleMicPointerDown}
             onPointerUp={handleMicPointerRelease}
             onPointerCancel={handleMicPointerRelease}
-            onPointerLeave={handleMicPointerRelease}
+            onPointerLeave={handleMicPointerLeave}
             className={`relative px-2.5 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 cursor-pointer select-none touch-none whitespace-nowrap transition-all ${
               isMicActive ? 'bt-btn-green' : 'bg-white border border-[#d5cec0] text-[#141c2b] hover:bg-[#faf8f3]'
             } ${speakingRingClass}`}
@@ -534,8 +552,12 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
             <span>
               {isPttMode
                 ? isMicActive
-                  ? 'Đang nói (V)'
-                  : 'Giữ V để nói'
+                  ? isCoarsePointer
+                    ? 'Đang nói...'
+                    : 'Đang nói (V)'
+                  : isCoarsePointer
+                    ? 'Giữ để nói'
+                    : 'Giữ V để nói'
                 : voiceState.micEnabled
                   ? 'Mic Đang Bật'
                   : 'Mic Đang Tắt'}
@@ -708,12 +730,14 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
                       : 'text-[#4b566a] hover:bg-white/60'
                   }`}
                 >
-                  Giữ Phím V
+                  {isCoarsePointer ? 'Giữ Để Nói' : 'Giữ Phím V'}
                 </button>
               </div>
               <p className="text-[10.5px] font-medium text-[#64748b] px-0.5 leading-snug">
                 {voiceState.inputMode === 'push_to_talk'
-                  ? 'Nhấn giữ nút Mic hoặc giữ phím V để nói.'
+                  ? isCoarsePointer
+                    ? 'Chạm giữ nút Mic trên màn hình để nói.'
+                    : 'Nhấn giữ nút Mic hoặc giữ phím V để nói.'
                   : 'Nhấn nút Mic để bật hoặc tắt nhanh.'}
               </p>
             </div>

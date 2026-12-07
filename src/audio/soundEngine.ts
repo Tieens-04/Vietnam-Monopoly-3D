@@ -19,6 +19,42 @@ export class SoundEngine {
     return this.muted;
   }
 
+  /**
+   * Unlocks Web Audio API on mobile browsers (iOS Safari / Android Chrome)
+   * during an active user touch/pointer gesture.
+   */
+  public unlock(): void {
+    if (this.muted || typeof window === 'undefined') return;
+    if (this.ctx && this.ctx.state === 'closed') {
+      this.ctx = null;
+      this.masterGain = null;
+      this.compressor = null;
+    }
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      try {
+        this.ctx = new AudioCtx();
+      } catch {
+        return;
+      }
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    try {
+      const buffer = this.ctx.createBuffer(1, 1, 22050);
+      const source = this.ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(this.ctx.destination);
+      source.start(0);
+    } catch {
+      // Ignore if AudioContext not yet unlocked
+    }
+  }
+
   private ensureContext(): AudioContext | null {
     if (this.muted || typeof window === 'undefined') return null;
     if (this.ctx && this.ctx.state === 'closed') {

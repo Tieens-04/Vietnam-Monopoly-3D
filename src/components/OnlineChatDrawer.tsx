@@ -344,6 +344,7 @@ export const OnlineChatDrawer: React.FC<OnlineChatDrawerProps> = ({
             id={`bt-chat-input-${variant}`}
             data-testid="bt-chat-input"
             type="text"
+            enterKeyHint="send"
             maxLength={MAX_CHAT_LENGTH}
             value={draft}
             onChange={(e) => setDraft(e.target.value.slice(0, MAX_CHAT_LENGTH))}
@@ -352,7 +353,7 @@ export const OnlineChatDrawer: React.FC<OnlineChatDrawerProps> = ({
                 ? 'Nhắn riêng cho đồng đội...'
                 : 'Nhắn tin tới cả phòng...'
             }
-            className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-semibold text-[#141c2b] bg-[#faf8f3] border border-[#d5cec0] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#182232]/25 focus:bg-white"
+            className="flex-1 min-w-0 px-2.5 py-1.5 text-base sm:text-xs leading-tight font-semibold text-[#141c2b] bg-[#faf8f3] border border-[#d5cec0] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#182232]/25 focus:bg-white"
           />
           <button
             type="submit"

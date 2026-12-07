@@ -1,4 +1,5 @@
 import type { RtcSignalPayload } from '../game/onlineTypes';
+import { resolveApiUrl } from './serverOrigin';
 
 export type VoiceInputMode = 'open_mic' | 'push_to_talk';
 export type VoicePermissionStatus =
@@ -251,7 +252,10 @@ async function fetchDefaultIceServers(): Promise<RTCIceServer[]> {
       }, RTC_CONFIG_FETCH_TIMEOUT_MS)
     : null;
   try {
-    const res = await fetch('/api/rtc-config', controller ? { signal: controller.signal } : undefined);
+    const res = await fetch(
+      resolveApiUrl('/api/rtc-config'),
+      controller ? { signal: controller.signal } : undefined
+    );
     if (!res.ok) {
       return cloneIceServers(DEFAULT_ICE_SERVERS);
     }
