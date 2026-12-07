@@ -1708,12 +1708,16 @@ export function createDiceFaceMaterials(
 
     ctx.strokeStyle =
       skinId === 'ivory_royal'
-        ? 'rgba(180, 83, 9, 0.28)'
-        : skinId === 'neon_crystal'
-          ? 'rgba(103, 232, 249, 0.45)'
-          : skinId === 'obsidian_fire'
-            ? 'rgba(251, 146, 60, 0.34)'
-            : 'rgba(255, 255, 255, 0.34)';
+        ? 'rgba(180, 83, 9, 0.34)'
+        : skinId === 'imperial_jade'
+          ? 'rgba(254, 243, 199, 0.42)'
+          : skinId === 'neon_crystal'
+            ? 'rgba(103, 232, 249, 0.56)'
+            : skinId === 'obsidian_fire'
+              ? 'rgba(251, 146, 60, 0.46)'
+              : skinId === 'gold_9999'
+                ? 'rgba(120, 53, 15, 0.38)'
+                : 'rgba(255, 255, 255, 0.34)';
     ctx.lineWidth = 5;
     roundRect(ctx, 22, 22, size - 44, size - 44, 54);
     ctx.stroke();
@@ -1725,6 +1729,145 @@ export function createDiceFaceMaterials(
     bctx.scale(scale, scale);
     bctx.fillStyle = '#B0B0B0';
     bctx.fillRect(0, 0, size, size);
+
+    // Skin-specific decorative surface artwork + matching bump-map relief
+    if (skinId === 'ivory_royal') {
+      ctx.strokeStyle = 'rgba(217, 119, 6, 0.38)';
+      ctx.lineWidth = 3;
+      roundRect(ctx, 36, 36, size - 72, size - 72, 42);
+      ctx.stroke();
+
+      bctx.strokeStyle = '#D4D4D4';
+      bctx.lineWidth = 4;
+      roundRect(bctx, 36, 36, size - 72, size - 72, 42);
+      bctx.stroke();
+
+      for (const [cx, cy] of [
+        [44, 44],
+        [size - 44, 44],
+        [44, size - 44],
+        [size - 44, size - 44],
+      ]) {
+        ctx.fillStyle = 'rgba(180, 83, 9, 0.38)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+        ctx.fill();
+        bctx.fillStyle = '#E0E0E0';
+        bctx.beginPath();
+        bctx.arc(cx, cy, 8, 0, Math.PI * 2);
+        bctx.fill();
+      }
+    } else if (skinId === 'imperial_jade') {
+      // Diagonal jade veining + Eastern corner fretwork
+      ctx.strokeStyle = 'rgba(167, 243, 208, 0.22)';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(40, size * 0.68);
+      ctx.quadraticCurveTo(size * 0.48, size * 0.5, size - 36, size * 0.24);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.42)';
+      ctx.lineWidth = 3.5;
+      for (const [sx, sy] of [
+        [1, 1],
+        [-1, 1],
+        [1, -1],
+        [-1, -1],
+      ]) {
+        const ox = sx > 0 ? 40 : size - 40;
+        const oy = sy > 0 ? 40 : size - 40;
+        ctx.beginPath();
+        ctx.moveTo(ox, oy + sy * 28);
+        ctx.lineTo(ox, oy);
+        ctx.lineTo(ox + sx * 28, oy);
+        ctx.stroke();
+
+        bctx.strokeStyle = '#D8D8D8';
+        bctx.lineWidth = 4;
+        bctx.beginPath();
+        bctx.moveTo(ox, oy + sy * 28);
+        bctx.lineTo(ox, oy);
+        bctx.lineTo(ox + sx * 28, oy);
+        bctx.stroke();
+      }
+    } else if (skinId === 'neon_crystal') {
+      // Faceted geometric cyber diamond grid + neon inner bevel
+      ctx.strokeStyle = 'rgba(103, 232, 249, 0.28)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(size * 0.5, 34);
+      ctx.lineTo(size - 34, size * 0.5);
+      ctx.lineTo(size * 0.5, size - 34);
+      ctx.lineTo(34, size * 0.5);
+      ctx.closePath();
+      ctx.stroke();
+
+      bctx.strokeStyle = '#DCDCDC';
+      bctx.lineWidth = 4;
+      bctx.beginPath();
+      bctx.moveTo(size * 0.5, 34);
+      bctx.lineTo(size - 34, size * 0.5);
+      bctx.lineTo(size * 0.5, size - 34);
+      bctx.lineTo(34, size * 0.5);
+      bctx.closePath();
+      bctx.stroke();
+
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
+      ctx.lineWidth = 2.5;
+      roundRect(ctx, 36, 36, size - 72, size - 72, 40);
+      ctx.stroke();
+    } else if (skinId === 'obsidian_fire') {
+      // Angular volcanic magma fissures radiating from corners
+      ctx.strokeStyle = 'rgba(251, 146, 60, 0.55)';
+      ctx.lineWidth = 4;
+      for (const [fx, fy, tx, ty] of [
+        [24, 24, 96, 86],
+        [size - 24, 24, size - 96, 82],
+        [24, size - 24, 92, size - 90],
+        [size - 24, size - 24, size - 90, size - 92],
+      ]) {
+        ctx.beginPath();
+        ctx.moveTo(fx, fy);
+        ctx.lineTo((fx + tx) * 0.5 + 10, (fy + ty) * 0.5 - 8);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+
+        bctx.strokeStyle = '#525252';
+        bctx.lineWidth = 5;
+        bctx.beginPath();
+        bctx.moveTo(fx, fy);
+        bctx.lineTo((fx + tx) * 0.5 + 10, (fy + ty) * 0.5 - 8);
+        bctx.lineTo(tx, ty);
+        bctx.stroke();
+      }
+    } else if (skinId === 'gold_9999') {
+      // Brushed 24K gold ingot bevel + 4 corner rivets
+      ctx.strokeStyle = 'rgba(254, 243, 199, 0.58)';
+      ctx.lineWidth = 4;
+      roundRect(ctx, 36, 36, size - 72, size - 72, 42);
+      ctx.stroke();
+
+      bctx.strokeStyle = '#E0E0E0';
+      bctx.lineWidth = 5;
+      roundRect(bctx, 36, 36, size - 72, size - 72, 42);
+      bctx.stroke();
+
+      for (const [rx, ry] of [
+        [48, 48],
+        [size - 48, 48],
+        [48, size - 48],
+        [size - 48, size - 48],
+      ]) {
+        ctx.fillStyle = '#78350F';
+        ctx.beginPath();
+        ctx.arc(rx, ry, 7, 0, Math.PI * 2);
+        ctx.fill();
+        bctx.fillStyle = '#E8E8E8';
+        bctx.beginPath();
+        bctx.arc(rx, ry, 7, 0, Math.PI * 2);
+        bctx.fill();
+      }
+    }
 
     const radius = val === 1 ? 56 : 38;
 

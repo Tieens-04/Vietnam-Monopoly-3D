@@ -1522,7 +1522,7 @@ export function buildStylizedCharacterRig(
     return g;
   };
 
-  // 3B-1. Aviator Shades (Gold Rim + Dark Reflective Lenses)
+  // 3B-1. Aviator Shades (Double Brow-Bar + Gold Rim + Dark Reflective Lenses + Nose Pads)
   const aviatorShadesGroup = makeAccessoryGroup();
   {
     const darkLensMat = trackMat(
@@ -1534,8 +1534,16 @@ export function buildStylizedCharacterRig(
         emissiveIntensity: 0.16,
       })
     );
-    const lensGeo = trackGeo(new THREE.CircleGeometry(0.084, 18));
-    const rimGeo = trackGeo(new THREE.TorusGeometry(0.084, 0.011, 8, 20));
+    const lensSheenMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xbae6fd,
+        transparent: true,
+        opacity: 0.24,
+      })
+    );
+    const lensGeo = trackGeo(new THREE.CircleGeometry(0.086, 18));
+    const sheenGeo = trackGeo(new THREE.PlaneGeometry(0.06, 0.016));
+    const rimGeo = trackGeo(new THREE.TorusGeometry(0.086, 0.011, 8, 20));
     const templeGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.008, 0.22, 6));
     for (const side of [-1, 1]) {
       const lens = new THREE.Mesh(lensGeo, darkLensMat);
@@ -1543,6 +1551,11 @@ export function buildStylizedCharacterRig(
       lens.scale.set(1.08, 0.88, 1);
       lens.rotation.y = side * 0.12;
       aviatorShadesGroup.add(lens);
+
+      const sheen = new THREE.Mesh(sheenGeo, lensSheenMat);
+      sheen.position.set(side * 0.114 - 0.015, 0.072, 0.316);
+      sheen.rotation.set(0, side * 0.12, -0.45);
+      aviatorShadesGroup.add(sheen);
 
       const rim = new THREE.Mesh(rimGeo, goldMat);
       rim.position.copy(lens.position);
@@ -1556,28 +1569,43 @@ export function buildStylizedCharacterRig(
       aviatorShadesGroup.add(arm);
     }
     const bridgeBar = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.009, 0.009, 0.22, 8)),
+      trackGeo(new THREE.CylinderGeometry(0.009, 0.009, 0.23, 8)),
       goldMat
     );
     bridgeBar.rotation.z = Math.PI / 2;
-    bridgeBar.position.set(0, 0.105, 0.312);
+    bridgeBar.position.set(0, 0.112, 0.312);
     aviatorShadesGroup.add(bridgeBar);
+
+    const lowerBridge = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.007, 0.007, 0.07, 8)),
+      goldMat
+    );
+    lowerBridge.rotation.z = Math.PI / 2;
+    lowerBridge.position.set(0, 0.068, 0.315);
+    aviatorShadesGroup.add(lowerBridge);
     mergeGroupMeshesByMaterial(aviatorShadesGroup);
   }
 
-  // 3B-2. Royal Monocle (Golden Eyeglass + Translucent Glass + Hanging Chain)
+  // 3B-2. Royal Monocle (Ornate Golden Rim + Translucent Glass + Linked Bead Chain)
   const royalMonocleGroup = makeAccessoryGroup();
   {
     const monocleRim = new THREE.Mesh(
-      trackGeo(new THREE.TorusGeometry(0.072, 0.011, 10, 22)),
+      trackGeo(new THREE.TorusGeometry(0.074, 0.012, 10, 22)),
       goldMat
     );
     monocleRim.position.set(0.108, 0.045, 0.312);
     monocleRim.rotation.y = 0.1;
     royalMonocleGroup.add(monocleRim);
 
+    const rimLug = new THREE.Mesh(
+      trackGeo(new THREE.SphereGeometry(0.018, 8, 8)),
+      goldMat
+    );
+    rimLug.position.set(0.182, 0.045, 0.305);
+    royalMonocleGroup.add(rimLug);
+
     const monocleGlass = new THREE.Mesh(
-      trackGeo(new THREE.CircleGeometry(0.068, 18)),
+      trackGeo(new THREE.CircleGeometry(0.07, 18)),
       trackMat(
         new THREE.MeshBasicMaterial({
           color: 0xbae6fd,
@@ -1591,15 +1619,23 @@ export function buildStylizedCharacterRig(
     royalMonocleGroup.add(monocleGlass);
 
     const chainCord = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.006, 0.006, 0.2, 6)),
+      trackGeo(new THREE.CylinderGeometry(0.006, 0.006, 0.21, 6)),
       goldMat
     );
-    chainCord.position.set(0.178, -0.055, 0.285);
+    chainCord.position.set(0.184, -0.055, 0.282);
     chainCord.rotation.z = -0.18;
     royalMonocleGroup.add(chainCord);
+
+    const beadGeo = trackGeo(new THREE.SphereGeometry(0.012, 6, 6));
+    for (let bi = 0; bi < 4; bi++) {
+      const bead = new THREE.Mesh(beadGeo, goldMat);
+      bead.position.set(0.18 + bi * 0.007, 0.01 - bi * 0.044, 0.298 - bi * 0.01);
+      royalMonocleGroup.add(bead);
+    }
+    mergeGroupMeshesByMaterial(royalMonocleGroup);
   }
 
-  // 3B-3. Tycoon Fedora Hat (Wide Brim + Pinched Crown + Gold Ribbon Band)
+  // 3B-3. Tycoon Fedora Hat (Sculpted Wide Brim + Pinched Crown + Gold Ribbon & Emblem)
   const fedoraHatGroup = makeAccessoryGroup();
   fedoraHatGroup.position.set(0, 0.305, 0.015);
   fedoraHatGroup.rotation.z = -0.08;
@@ -1613,28 +1649,45 @@ export function buildStylizedCharacterRig(
       })
     );
     const brim = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.365, 0.385, 0.026, 24)),
+      trackGeo(new THREE.CylinderGeometry(0.365, 0.388, 0.026, 24)),
       fedoraFeltMat
     );
     fedoraHatGroup.add(brim);
 
     const crown = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.205, 0.245, 0.175, 20)),
+      trackGeo(new THREE.CylinderGeometry(0.195, 0.248, 0.175, 20)),
       fedoraFeltMat
     );
     crown.position.y = 0.092;
+    crown.scale.set(0.94, 1, 1.06);
     fedoraHatGroup.add(crown);
 
+    const topCrease = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.12, 0.025, 0.28)),
+      fedoraFeltMat
+    );
+    topCrease.position.y = 0.18;
+    fedoraHatGroup.add(topCrease);
+
     const hatBand = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.242, 0.246, 0.036, 20)),
+      trackGeo(new THREE.CylinderGeometry(0.242, 0.248, 0.038, 20)),
       goldMat
     );
     hatBand.position.y = 0.032;
+    hatBand.scale.set(0.95, 1, 1.07);
     fedoraHatGroup.add(hatBand);
+
+    const sidePin = new THREE.Mesh(
+      trackGeo(new THREE.OctahedronGeometry(0.028, 0)),
+      goldMat
+    );
+    sidePin.position.set(0.215, 0.055, 0.09);
+    sidePin.rotation.z = 0.35;
+    fedoraHatGroup.add(sidePin);
     mergeGroupMeshesByMaterial(fedoraHatGroup);
   }
 
-  // 3B-4. Cyber Neon Headset (Curved Headband + Glowing Cyan Earcups)
+  // 3B-4. Cyber Neon Headset (Curved Headband + Top LED Strip + Earcups + Boom Mic)
   const neonHeadsetGroup = makeAccessoryGroup();
   {
     const darkArmorMat = trackMat(
@@ -1660,6 +1713,14 @@ export function buildStylizedCharacterRig(
     arcBand.position.set(0, 0.03, -0.01);
     neonHeadsetGroup.add(arcBand);
 
+    const topLedArc = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.342, 0.009, 6, 20, Math.PI * 0.72)),
+      cyanGlowMat
+    );
+    topLedArc.position.set(0, 0.03, -0.01);
+    topLedArc.rotation.z = Math.PI * 0.14;
+    neonHeadsetGroup.add(topLedArc);
+
     const cupGeo = trackGeo(new THREE.CylinderGeometry(0.088, 0.088, 0.056, 16));
     cupGeo.rotateZ(Math.PI / 2);
     const ledRingGeo = trackGeo(new THREE.TorusGeometry(0.072, 0.014, 8, 18));
@@ -1674,10 +1735,25 @@ export function buildStylizedCharacterRig(
       led.position.set(side * 0.338, -0.01, -0.01);
       neonHeadsetGroup.add(led);
     }
+
+    const boomArm = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.009, 0.009, 0.22, 6)),
+      darkArmorMat
+    );
+    boomArm.position.set(-0.28, -0.08, 0.11);
+    boomArm.rotation.set(1.15, 0, -0.35);
+    neonHeadsetGroup.add(boomArm);
+
+    const micTip = new THREE.Mesh(
+      trackGeo(new THREE.SphereGeometry(0.02, 8, 8)),
+      cyanGlowMat
+    );
+    micTip.position.set(-0.21, -0.125, 0.21);
+    neonHeadsetGroup.add(micTip);
     mergeGroupMeshesByMaterial(neonHeadsetGroup);
   }
 
-  // 3B-5. 24K Imperial Gold Crown (Ornate Crown + Pearl Tips + Ruby Centerpiece)
+  // 3B-5. 24K Imperial Gold Crown (Ornate Crown + Velvet Inner Cap + Multi-Gem Band)
   const goldCrownGroup = makeAccessoryGroup();
   goldCrownGroup.position.set(0, 0.315, 0.02);
   goldCrownGroup.rotation.x = -0.05;
@@ -1700,12 +1776,44 @@ export function buildStylizedCharacterRig(
         metalness: 0.35,
       })
     );
+    const sapphireMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.48,
+        roughness: 0.12,
+        metalness: 0.35,
+      })
+    );
+    const velvetMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x881337,
+        roughness: 0.82,
+        metalness: 0.05,
+      })
+    );
+
+    const velvetCap = new THREE.Mesh(
+      trackGeo(new THREE.SphereGeometry(0.185, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.5)),
+      velvetMat
+    );
+    velvetCap.position.y = 0.02;
+    goldCrownGroup.add(velvetCap);
+
     const band = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.225, 0.195, 0.088, 22)),
+      trackGeo(new THREE.CylinderGeometry(0.228, 0.195, 0.09, 22)),
       crownBandMat
     );
     band.position.y = 0.03;
     goldCrownGroup.add(band);
+
+    const lowerRim = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.198, 0.016, 8, 22)),
+      crownBandMat
+    );
+    lowerRim.rotation.x = Math.PI / 2;
+    lowerRim.position.y = -0.012;
+    goldCrownGroup.add(lowerRim);
 
     const pearlTipGeo = trackGeo(new THREE.SphereGeometry(0.02, 8, 8));
     const peakGeo = trackGeo(new THREE.ConeGeometry(0.048, 0.145, 4));
@@ -1724,11 +1832,18 @@ export function buildStylizedCharacterRig(
     }
 
     const rubyGem = new THREE.Mesh(
-      trackGeo(new THREE.OctahedronGeometry(0.046, 0)),
+      trackGeo(new THREE.OctahedronGeometry(0.048, 0)),
       rubyMat
     );
-    rubyGem.position.set(0, 0.04, 0.216);
+    rubyGem.position.set(0, 0.04, 0.218);
     goldCrownGroup.add(rubyGem);
+
+    const sideGemGeo = trackGeo(new THREE.OctahedronGeometry(0.032, 0));
+    for (const side of [-1, 1]) {
+      const sideGem = new THREE.Mesh(sideGemGeo, sapphireMat);
+      sideGem.position.set(side * 0.155, 0.038, 0.145);
+      goldCrownGroup.add(sideGem);
+    }
     mergeGroupMeshesByMaterial(goldCrownGroup);
   }
 

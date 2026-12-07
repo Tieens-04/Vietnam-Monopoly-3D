@@ -24,6 +24,8 @@ import {
 } from 'lucide-react';
 import { CHARACTER_PERSONAS, type AvatarArchetypeId } from '../game/avatarLogic';
 import {
+  getHudFrameMeta,
+  getTitleMeta,
   STARTER_UNLOCKED_ITEM_IDS,
   type CosmeticCatalogItem,
   type CosmeticRarity,
@@ -32,6 +34,10 @@ import {
 } from '../game/cosmetics';
 import type { useAccountSession } from '../utils/accountClient';
 import { PlayerAvatar3D } from './PlayerAvatar3D';
+import {
+  ShopCosmeticPreview3D,
+  type Shop3DPreviewSlot,
+} from './ShopCosmeticPreview3D';
 import { useDialogFocusTrap } from './TileModalAndDialogs';
 
 export interface AccountShopModalProps {
@@ -145,6 +151,16 @@ export const AccountShopModal: React.FC<AccountShopModalProps> = ({
     activeSlot === 'avatarAccessory' ||
     activeSlot === 'avatarBackdrop';
 
+  const is3DObjectSlot =
+    activeSlot === 'diceSkin' ||
+    activeSlot === 'vaultStyle' ||
+    activeSlot === 'buildingTheme' ||
+    activeSlot === 'tokenFinish' ||
+    activeSlot === 'tokenTrail' ||
+    activeSlot === 'flexVfx';
+
+  const isHudSlot = activeSlot === 'hudFrame' || activeSlot === 'titleId';
+
   const livePreviewLoadout = useMemo<PlayerCosmeticLoadout>(
     () => ({
       ...accountSession.effectiveLoadout,
@@ -152,6 +168,18 @@ export const AccountShopModal: React.FC<AccountShopModalProps> = ({
     }),
     [accountSession.effectiveLoadout, previewOverride]
   );
+
+  const activePreviewItem = useMemo(() => {
+    const activeVal = livePreviewLoadout[activeSlot];
+    return (
+      filteredItems.find((item) => item.value === activeVal) ??
+      filteredItems[0] ??
+      null
+    );
+  }, [filteredItems, livePreviewLoadout, activeSlot]);
+
+  const activeHudFrameMeta = getHudFrameMeta(livePreviewLoadout.hudFrame);
+  const activeTitleMeta = getTitleMeta(livePreviewLoadout.titleId);
 
   useEffect(() => {
     setPreviewOverride(null);
@@ -230,7 +258,7 @@ export const AccountShopModal: React.FC<AccountShopModalProps> = ({
         aria-modal="true"
         aria-labelledby="account-shop-modal-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-3xl max-h-[calc(100dvh-1.25rem)] flex flex-col bt-casual-modal rounded-[22px] overflow-hidden animate-pop-in"
+        className="w-full max-w-4xl max-h-[calc(100dvh-1.25rem)] flex flex-col bt-casual-modal rounded-[22px] overflow-hidden animate-pop-in"
       >
         {/* Header */}
         <div className="shrink-0 bt-header-sky px-4 sm:px-5 py-3 flex items-center justify-between gap-2.5">
@@ -619,6 +647,91 @@ export const AccountShopModal: React.FC<AccountShopModalProps> = ({
                 </div>
               )}
 
+              {is3DObjectSlot && activePreviewItem && (
+                <ShopCosmeticPreview3D
+                  slot={activeSlot as Shop3DPreviewSlot}
+                  loadout={livePreviewLoadout}
+                  itemName={activePreviewItem.name}
+                  itemDescription={activePreviewItem.description}
+                  itemRarityLabel={RARITY_META[activePreviewItem.rarity].label}
+                  itemRarityClass={RARITY_META[activePreviewItem.rarity].badgeClass}
+                  isPreviewing={Boolean(previewOverride?.[activeSlot])}
+                  onResetPreview={
+                    previewOverride ? () => setPreviewOverride(null) : undefined
+                  }
+                  archetype={previewArchetype}
+                  onArchetypeChange={setPreviewArchetype}
+                />
+              )}
+
+              {isHudSlot && (
+                <div
+                  data-testid="bt-shop-hud-preview"
+                  className="rounded-2xl bg-white border border-[#ded8ca] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div
+                    className="flex items-center gap-3 rounded-2xl border-2 px-3.5 py-2.5 min-w-0 flex-1 max-w-md transition-all"
+                    style={{
+                      background: activeHudFrameMeta.cardBg,
+                      borderColor: activeHudFrameMeta.borderHex,
+                      boxShadow: activeHudFrameMeta.shadowCss,
+                    }}
+                  >
+                    <PlayerAvatar3D
+                      archetype={previewArchetype}
+                      mood="celebrating"
+                      isActive
+                      cosmetics={livePreviewLoadout}
+                      size="md"
+                      className="shrink-0"
+                    />
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={`font-display text-sm font-black truncate ${
+                            activeHudFrameMeta.id === 'neon_cyber' ||
+                            activeHudFrameMeta.id === 'obsidian_gold'
+                              ? 'text-white'
+                              : 'text-[#141c2b]'
+                          }`}
+                        >
+                          {account?.displayName || 'Tỷ Phú Việt Nam'}
+                        </span>
+                        {activeTitleMeta.shortLabel && (
+                          <span
+                            className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${activeTitleMeta.badgeClass}`}
+                          >
+                            {activeTitleMeta.shortLabel}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className={`font-mono-num text-xs font-extrabold ${
+                          activeHudFrameMeta.id === 'neon_cyber' ||
+                          activeHudFrameMeta.id === 'obsidian_gold'
+                            ? 'text-amber-300'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        2.45M · Khung: {activeHudFrameMeta.shortLabel}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {previewOverride && (
+                      <button
+                        type="button"
+                        data-testid="bt-shop-reset-preview-btn"
+                        onClick={() => setPreviewOverride(null)}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold border border-amber-300 bg-amber-50 text-amber-800 cursor-pointer"
+                      >
+                        Đặt lại thử
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {isAvatarSlot && (
                 <div
                   data-testid="bt-shop-avatar-preview"
@@ -697,7 +810,16 @@ export const AccountShopModal: React.FC<AccountShopModalProps> = ({
                             : 'bg-white border-[#ded8ca]'
                       }`}
                     >
-                      <div className="flex items-start gap-3">
+                      <div
+                        className="flex items-start gap-3 cursor-pointer"
+                        onClick={() =>
+                          setPreviewOverride((prev) =>
+                            prev?.[item.slot] === item.value
+                              ? null
+                              : { [item.slot]: item.value }
+                          )
+                        }
+                      >
                         {/* Dual-tone Color Swatch */}
                         <div
                           className="h-11 w-11 rounded-xl border-2 border-white shadow-sm shrink-0 flex items-center justify-center relative overflow-hidden"
@@ -741,26 +863,24 @@ export const AccountShopModal: React.FC<AccountShopModalProps> = ({
                         </span>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {isAvatarSlot && (
-                            <button
-                              type="button"
-                              data-testid={`bt-preview-btn-${item.itemId}`}
-                              onClick={() =>
-                                setPreviewOverride((prev) =>
-                                  prev?.[item.slot] === item.value
-                                    ? null
-                                    : { [item.slot]: item.value }
-                                )
-                              }
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
-                                isPreviewing
-                                  ? 'bg-amber-100 border-amber-400 text-amber-900'
-                                  : 'bg-[#f3efe6] border-[#d5cec0] text-[#334155] hover:bg-[#e9e3d5]'
-                              }`}
-                            >
-                              {isPreviewing ? 'Đang thử' : 'Thử'}
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            data-testid={`bt-preview-btn-${item.itemId}`}
+                            onClick={() =>
+                              setPreviewOverride((prev) =>
+                                prev?.[item.slot] === item.value
+                                  ? null
+                                  : { [item.slot]: item.value }
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
+                              isPreviewing
+                                ? 'bg-amber-100 border-amber-400 text-amber-900'
+                                : 'bg-[#f3efe6] border-[#d5cec0] text-[#334155] hover:bg-[#e9e3d5]'
+                            }`}
+                          >
+                            {isPreviewing ? 'Đang thử' : 'Thử'}
+                          </button>
 
                           {isEquipped ? (
                             <span className="px-3 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-800 text-[11px] font-black uppercase inline-flex items-center gap-1">

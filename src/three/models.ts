@@ -5,6 +5,7 @@ import {
   getBuildingThemeMeta,
   getTokenFinishMeta,
   type BuildingThemeId,
+  type BuildingVisualStyle,
   type TokenFinishId,
 } from '../game/cosmetics';
 import { formatCountdownClock } from '../game/rules';
@@ -63,7 +64,7 @@ export interface ProtrudingPriceTabRefs {
 
 export interface OwnershipBuildingSuiteRefs {
   root: THREE.Group;
-  architectureStyle: RegionalArchitectureStyle;
+  architectureStyle: BuildingVisualStyle;
   buildBaseY: number;
   innerZ: number;
   padMesh: THREE.Mesh;
@@ -81,6 +82,12 @@ export interface OwnershipBuildingSuiteRefs {
     shadowsEnabled: boolean;
     clearcoatEnabled: boolean;
   }) => void;
+  dispose: () => void;
+}
+
+export interface TokenFinishPedestalRefs {
+  group: THREE.Group;
+  spinRing: THREE.Object3D | null;
   dispose: () => void;
 }
 
@@ -915,6 +922,250 @@ export function createPlayerTokenMesh(
   return group;
 }
 
+const SHARED_PEDESTAL_AURA_DISC_GEO = markSharedGeo(
+  (() => {
+    const g = new THREE.RingGeometry(0.37, 0.53, 28);
+    g.rotateX(-Math.PI / 2);
+    return g;
+  })()
+);
+
+/**
+ * Builds sculpted 3D pedestal ornaments beneath a pawn for each TokenFinishId.
+ * Returns a clean empty hidden group for `'classic'` so baseline pawn mesh counts stay untouched.
+ */
+export function createTokenFinishPedestalGroup(
+  colorHex: string,
+  tokenFinish: TokenFinishId = 'classic'
+): TokenFinishPedestalRefs {
+  const group = new THREE.Group();
+  const createdGeos: THREE.BufferGeometry[] = [];
+  const createdMats: THREE.Material[] = [];
+
+  if (tokenFinish === 'classic') {
+    group.visible = false;
+    return {
+      group,
+      spinRing: null,
+      dispose: () => {
+        group.removeFromParent();
+      },
+    };
+  }
+
+  const finishMeta = getTokenFinishMeta(tokenFinish);
+  const ownerColor = new THREE.Color(colorHex);
+  const auraColor = ownerColor.clone();
+  if (finishMeta.auraTintMix > 0) {
+    auraColor.lerp(new THREE.Color(finishMeta.auraTintHex), finishMeta.auraTintMix);
+  }
+
+  const auraMat = new THREE.MeshBasicMaterial({
+    color: auraColor,
+    transparent: true,
+    opacity: finishMeta.auraOpacity,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  createdMats.push(auraMat);
+
+  const auraMesh = new THREE.Mesh(SHARED_PEDESTAL_AURA_DISC_GEO, auraMat);
+  auraMesh.position.y = 0.018;
+  group.add(auraMesh);
+
+  let spinRing: THREE.Object3D | null = null;
+  const staticContainer = new THREE.Group();
+  group.add(staticContainer);
+
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    createdGeos.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    createdMats.push(m);
+    return m;
+  };
+
+  if (tokenFinish === 'chrome_mirror') {
+    const chromeMat = trackMat(
+      new THREE.MeshPhysicalMaterial({
+        color: 0xf1f5f9,
+        roughness: 0.12,
+        metalness: 0.9,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.05,
+        emissive: auraColor,
+        emissiveIntensity: 0.08,
+      })
+    );
+    const baseRing = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.45, 0.026, 10, 28)),
+      chromeMat
+    );
+    baseRing.rotation.x = Math.PI / 2;
+    baseRing.position.y = 0.026;
+    staticContainer.add(baseRing);
+
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const fin = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.055, 0.045, 0.085)),
+        chromeMat
+      );
+      fin.position.set(Math.sin(a) * 0.45, 0.045, Math.cos(a) * 0.45);
+      fin.rotation.y = a;
+      staticContainer.add(fin);
+    }
+
+    const gyroMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.14,
+        metalness: 0.92,
+        emissive: auraColor,
+        emissiveIntensity: 0.28,
+      })
+    );
+    const gyroGroup = new THREE.Group();
+    gyroGroup.position.y = 0.14;
+    const gyroRing = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.49, 0.015, 8, 28)),
+      gyroMat
+    );
+    gyroRing.rotation.x = Math.PI / 2 + 0.18;
+    gyroGroup.add(gyroRing);
+    group.add(gyroGroup);
+    spinRing = gyroGroup;
+  } else if (tokenFinish === 'gold_plated') {
+    const goldMat = trackMat(
+      new THREE.MeshPhysicalMaterial({
+        color: 0xfacc15,
+        roughness: 0.16,
+        metalness: 0.84,
+        clearcoat: 0.92,
+        emissive: 0x92400e,
+        emissiveIntensity: 0.14,
+      })
+    );
+    const rubyMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: ownerColor,
+        emissive: ownerColor,
+        emissiveIntensity: 0.45,
+        roughness: 0.2,
+        metalness: 0.35,
+      })
+    );
+
+    const medallionRing = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.45, 0.032, 10, 28)),
+      goldMat
+    );
+    medallionRing.rotation.x = Math.PI / 2;
+    medallionRing.position.y = 0.032;
+    staticContainer.add(medallionRing);
+
+    const studGeo = new THREE.OctahedronGeometry(0.032, 0);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const stud = new THREE.Mesh(studGeo, i % 2 === 0 ? goldMat : rubyMat);
+      stud.position.set(Math.sin(a) * 0.45, 0.062, Math.cos(a) * 0.45);
+      stud.rotation.y = a;
+      staticContainer.add(stud);
+    }
+    studGeo.dispose();
+
+    const haloGroup = new THREE.Group();
+    haloGroup.position.y = 0.15;
+    const haloRing = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.5, 0.016, 8, 28)),
+      goldMat
+    );
+    haloRing.rotation.x = Math.PI / 2 - 0.14;
+    haloGroup.add(haloRing);
+    group.add(haloGroup);
+    spinRing = haloGroup;
+  } else if (tokenFinish === 'midnight_neon') {
+    const darkHexMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x0f172a,
+        roughness: 0.26,
+        metalness: 0.72,
+      })
+    );
+    const neonCol = ownerColor.clone().lerp(new THREE.Color(0x22d3ee), 0.38);
+    const neonMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: neonCol,
+        emissive: neonCol,
+        emissiveIntensity: 1.05,
+        roughness: 0.16,
+        metalness: 0.3,
+      })
+    );
+
+    const hexPlinth = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.47, 0.51, 0.04, 6)),
+      darkHexMat
+    );
+    hexPlinth.position.y = 0.02;
+    staticContainer.add(hexPlinth);
+
+    const innerNeon = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.41, 0.014, 6, 24)),
+      neonMat
+    );
+    innerNeon.rotation.x = Math.PI / 2;
+    innerNeon.position.y = 0.046;
+    staticContainer.add(innerNeon);
+
+    const outerNeon = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.5, 0.018, 6, 6)),
+      neonMat
+    );
+    outerNeon.rotation.x = Math.PI / 2;
+    outerNeon.position.y = 0.032;
+    staticContainer.add(outerNeon);
+
+    const finGroup = new THREE.Group();
+    finGroup.position.y = 0.13;
+    const finGeo = trackGeo(new THREE.BoxGeometry(0.03, 0.14, 0.065));
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const fin = new THREE.Mesh(finGeo, neonMat);
+      fin.position.set(Math.sin(a) * 0.51, 0, Math.cos(a) * 0.51);
+      fin.rotation.y = a;
+      fin.rotation.z = 0.25;
+      finGroup.add(fin);
+    }
+    group.add(finGroup);
+    spinRing = finGroup;
+  }
+
+  mergeGroupMeshesByMaterial(staticContainer);
+  staticContainer.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.geometry && !obj.geometry.userData?.sharedStatic) {
+      createdGeos.push(obj.geometry);
+    }
+  });
+
+  const dispose = (): void => {
+    group.removeFromParent();
+    for (const geo of createdGeos) {
+      if (!geo.userData?.sharedStatic) {
+        geo.dispose();
+      }
+    }
+    for (const mat of createdMats) {
+      if (!mat.userData?.sharedStatic) {
+        mat.dispose();
+      }
+    }
+  };
+
+  return { group, spinRing, dispose };
+}
+
 const SHARED_SHIELD_GOLD_MAT = markSharedMat(
   new THREE.MeshStandardMaterial({
     color: 0xfacc15,
@@ -1060,7 +1311,7 @@ export function createOwnershipBuildingSuite(
   tileSurfaceY: number,
   palette: NightLightingPalette,
   _maxAnisotropy: number,
-  architectureStyle: RegionalArchitectureStyle = 'metropolis'
+  architectureStyle: BuildingVisualStyle = 'metropolis'
 ): OwnershipBuildingSuiteRefs {
   const root = new THREE.Group();
   const innerZ = -tileDepth / 2 + 0.46;
@@ -1085,6 +1336,13 @@ export function createOwnershipBuildingSuite(
     clearcoat: 0.52,
     clearcoatRoughness: 0.2,
   });
+  const accentGlowMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 0.45,
+    roughness: 0.2,
+    metalness: 0.4,
+  });
   const whiteTrimMat = SHARED_BUILDING_WHITE_TRIM_MAT;
   const goldMat = SHARED_BUILDING_GOLD_MAT;
 
@@ -1100,7 +1358,7 @@ export function createOwnershipBuildingSuite(
 
   const buildBaseY = tileSurfaceY + 0.05;
 
-  // Level 0 Starter Pavilion tailored to regional style
+  // Level 0 Starter Pavilion tailored to theme / regional style
   const starterPavilion = new THREE.Group();
   starterPavilion.position.set(0, buildBaseY, innerZ);
   starterPavilion.visible = false;
@@ -1150,6 +1408,97 @@ export function createOwnershipBuildingSuite(
       );
       lantern.position.set(0, 0.21, 0.17);
       starterPavilion.add(lantern);
+    } else if (architectureStyle === 'crystal_glass') {
+      // Octagonal Crystal Kiosk + Floating Prism Crown
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.26, 8), facadeMat);
+      body.position.y = 0.18;
+      body.castShadow = true;
+      starterPavilion.add(body);
+
+      const glassCollar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.19, 0.2, 0.075, 8),
+        palette.houseWindowMat
+      );
+      glassCollar.position.y = 0.19;
+      starterPavilion.add(glassCollar);
+
+      const finCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.23, 0.14, 6), roofMat);
+      finCrown.position.y = 0.37;
+      finCrown.castShadow = true;
+      starterPavilion.add(finCrown);
+
+      const prismApex = new THREE.Mesh(new THREE.OctahedronGeometry(0.065, 0), accentGlowMat);
+      prismApex.position.y = 0.49;
+      starterPavilion.add(prismApex);
+    } else if (architectureStyle === 'marble_gold') {
+      // Neoclassical Marble Rotunda Gazebo + Golden Dome
+      const roundPlinth = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.27, 0.05, 14),
+        whiteTrimMat
+      );
+      roundPlinth.position.y = 0.05;
+      starterPavilion.add(roundPlinth);
+
+      for (let ci = 0; ci < 4; ci++) {
+        const ca = (ci / 4) * Math.PI * 2 + Math.PI / 4;
+        const col = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.026, 0.03, 0.22, 8),
+          whiteTrimMat
+        );
+        col.position.set(Math.sin(ca) * 0.16, 0.18, Math.cos(ca) * 0.16);
+        col.castShadow = true;
+        starterPavilion.add(col);
+      }
+
+      const innerSanctum = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.12, 0.18, 10),
+        facadeMat
+      );
+      innerSanctum.position.y = 0.16;
+      starterPavilion.add(innerSanctum);
+
+      const cornice = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.21, 0.19, 0.035, 14),
+        goldMat
+      );
+      cornice.position.y = 0.3;
+      starterPavilion.add(cornice);
+
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.17, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2),
+        roofMat
+      );
+      dome.position.y = 0.31;
+      dome.castShadow = true;
+      starterPavilion.add(dome);
+
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.038, 8, 8), accentGlowMat);
+      orb.position.y = 0.5;
+      starterPavilion.add(orb);
+    } else if (architectureStyle === 'cyber_neon') {
+      // Hexagonal Dark-Chrome Cyber Pod + Glowing Neon Rings + Holo Crystal
+      const hexPod = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.23, 0.22, 6), facadeMat);
+      hexPod.position.y = 0.16;
+      hexPod.castShadow = true;
+      starterPavilion.add(hexPod);
+
+      for (const ry of [0.065, 0.26]) {
+        const neonRing = new THREE.Mesh(
+          new THREE.TorusGeometry(0.23, 0.017, 6, 16),
+          accentGlowMat
+        );
+        neonRing.rotation.x = Math.PI / 2;
+        neonRing.position.y = ry;
+        starterPavilion.add(neonRing);
+      }
+
+      const roofDish = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.21, 0.06, 6), roofMat);
+      roofDish.position.y = 0.3;
+      starterPavilion.add(roofDish);
+
+      const holoNode = new THREE.Mesh(new THREE.OctahedronGeometry(0.06, 0), accentGlowMat);
+      holoNode.position.y = 0.42;
+      starterPavilion.add(holoNode);
     } else {
       // Modern Boutique Kiosk Tower
       const body = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.25, 0.3), facadeMat);
@@ -1171,7 +1520,7 @@ export function createOwnershipBuildingSuite(
   }
   root.add(starterPavilion);
 
-  // Level 1..3 Regional Stylized Miniature Houses / Villas / Commercial Towers
+  // Level 1..3 Stylized Miniature Houses / Villas / Commercial Towers
   const houses: THREE.Group[] = [];
   const houseXs = [-(tileWidth * 0.28), 0, tileWidth * 0.28];
   for (let i = 0; i < 3; i++) {
@@ -1241,6 +1590,101 @@ export function createOwnershipBuildingSuite(
       );
       win2.position.set(0, 0.34, -0.02);
       hGroup.add(win1, win2);
+    } else if (architectureStyle === 'crystal_glass') {
+      // Faceted Hexagonal Crystal Glass Tower + Diagonal Fin & Prism Spire
+      const towerH = 0.4 + (i === 1 ? 0.09 : 0);
+      const hexTower = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.135, 0.185, towerH, 6),
+        facadeMat
+      );
+      hexTower.position.y = 0.045 + towerH / 2;
+      hexTower.castShadow = true;
+      hexTower.receiveShadow = true;
+      hGroup.add(hexTower);
+
+      for (const wy of [0.16, 0.3]) {
+        const glassBand = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.175, 0.182, 0.055, 6),
+          palette.houseWindowMat
+        );
+        glassBand.position.y = wy;
+        hGroup.add(glassBand);
+      }
+
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.04, towerH * 0.72, 0.34), roofMat);
+      fin.position.y = 0.08 + towerH * 0.45;
+      fin.rotation.y = Math.PI / 6;
+      hGroup.add(fin);
+
+      const crownCone = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.15, 6), roofMat);
+      crownCone.position.y = 0.045 + towerH + 0.075;
+      crownCone.castShadow = true;
+      hGroup.add(crownCone);
+
+      const diamondTip = new THREE.Mesh(new THREE.OctahedronGeometry(0.048, 0), accentGlowMat);
+      diamondTip.position.y = 0.045 + towerH + 0.18;
+      hGroup.add(diamondTip);
+    } else if (architectureStyle === 'marble_gold') {
+      // Neoclassical Marble Colonnaded Villa with Triangular Pediment & Gilded Domelet
+      const sanctuary = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.28, 0.25), facadeMat);
+      sanctuary.position.set(0, 0.185, -0.02);
+      sanctuary.castShadow = true;
+      sanctuary.receiveShadow = true;
+      hGroup.add(sanctuary);
+
+      for (const cx of [-0.11, -0.036, 0.036, 0.11]) {
+        const col = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.019, 0.023, 0.26, 8),
+          whiteTrimMat
+        );
+        col.position.set(cx, 0.175, 0.135);
+        col.castShadow = true;
+        hGroup.add(col);
+      }
+
+      const architrave = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.038, 0.33), goldMat);
+      architrave.position.y = 0.34;
+      hGroup.add(architrave);
+
+      const pediment = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.13, 4), roofMat);
+      pediment.rotation.y = Math.PI / 4;
+      pediment.position.y = 0.425;
+      pediment.castShadow = true;
+      hGroup.add(pediment);
+
+      const finial = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 8), accentGlowMat);
+      finial.position.y = 0.51;
+      hGroup.add(finial);
+    } else if (architectureStyle === 'cyber_neon') {
+      // Dark-Chrome Cyber Tower with Glowing Horizontal Neon Bands & Slanted Visor
+      const towerH = 0.38 + (i === 1 ? 0.09 : 0);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.27, towerH, 0.28), facadeMat);
+      body.position.y = 0.045 + towerH / 2;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      hGroup.add(body);
+
+      for (const ny of [0.15, 0.29, 0.045 + towerH - 0.02]) {
+        const neonBand = new THREE.Mesh(
+          new THREE.BoxGeometry(0.3, 0.024, 0.31),
+          accentGlowMat
+        );
+        neonBand.position.y = ny;
+        hGroup.add(neonBand);
+      }
+
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.06, 0.32), roofMat);
+      visor.position.y = 0.045 + towerH + 0.03;
+      visor.rotation.x = -0.14;
+      visor.castShadow = true;
+      hGroup.add(visor);
+
+      const antenna = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.012, 0.02, 0.13, 6),
+        accentGlowMat
+      );
+      antenna.position.set(0.08, 0.045 + towerH + 0.11, -0.06);
+      hGroup.add(antenna);
     } else {
       // Contemporary Glass-Curtain Boutique Tower
       const towerH = 0.36 + (i === 1 ? 0.08 : 0);
@@ -1273,7 +1717,7 @@ export function createOwnershipBuildingSuite(
     houses.push(hGroup);
   }
 
-  // Level 4 Full-Color Grand Regional Luxury Hotel!
+  // Level 4 Full-Color Grand Luxury Hotel!
   const hotel = new THREE.Group();
   hotel.position.set(0, buildBaseY, innerZ);
   hotel.visible = false;
@@ -1390,6 +1834,196 @@ export function createOwnershipBuildingSuite(
       );
       crownBeacon.position.y = 0.98;
       hotel.add(crownBeacon);
+    } else if (architectureStyle === 'crystal_glass') {
+      // Multi-Faceted Crystal Spire Skyscraper + Skybridge + Diamond Beacon
+      const centerSpire = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.2, 0.27, 0.92, 8),
+        facadeMat
+      );
+      centerSpire.position.y = 0.535;
+      centerSpire.castShadow = true;
+      centerSpire.receiveShadow = true;
+      hotel.add(centerSpire);
+
+      for (const wy of [0.22, 0.42, 0.62, 0.8]) {
+        const glassBand = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.245, 0.255, 0.062, 8),
+          palette.hotelWindowMat
+        );
+        glassBand.position.y = wy;
+        hotel.add(glassBand);
+      }
+
+      for (const sx of [-0.34, 0.34]) {
+        const wing = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.12, 0.17, 0.62, 6),
+          facadeMat
+        );
+        wing.position.set(sx, 0.385, 0.02);
+        wing.castShadow = true;
+        hotel.add(wing);
+
+        const shard = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.22, 6), roofMat);
+        shard.position.set(sx, 0.805, 0.02);
+        shard.castShadow = true;
+        hotel.add(shard);
+      }
+
+      const skyBridge = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.065, 0.22), whiteTrimMat);
+      skyBridge.position.y = 0.56;
+      hotel.add(skyBridge);
+
+      const crownShard = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.26, 8), roofMat);
+      crownShard.position.y = 1.125;
+      crownShard.castShadow = true;
+      hotel.add(crownShard);
+
+      const diamondCore = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.105, 0),
+        accentGlowMat
+      );
+      diamondCore.position.y = 1.32;
+      hotel.add(diamondCore);
+    } else if (architectureStyle === 'marble_gold') {
+      // Grand Imperial Marble Palace with Colonnade, Flanking Domes & Golden Cupola
+      const podium = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.08, 0.5), whiteTrimMat);
+      podium.position.y = 0.115;
+      hotel.add(podium);
+
+      const mainHall = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.44, 0.4), facadeMat);
+      mainHall.position.y = 0.375;
+      mainHall.castShadow = true;
+      mainHall.receiveShadow = true;
+      hotel.add(mainHall);
+
+      for (let ci = 0; ci < 6; ci++) {
+        const cx = -0.24 + ci * 0.096;
+        const col = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.024, 0.028, 0.38, 8),
+          whiteTrimMat
+        );
+        col.position.set(cx, 0.345, 0.23);
+        col.castShadow = true;
+        hotel.add(col);
+      }
+
+      const frontArchitrave = new THREE.Mesh(
+        new THREE.BoxGeometry(0.64, 0.055, 0.48),
+        goldMat
+      );
+      frontArchitrave.position.y = 0.61;
+      hotel.add(frontArchitrave);
+
+      const porticoRoof = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.14, 4), roofMat);
+      porticoRoof.rotation.y = Math.PI / 4;
+      porticoRoof.position.set(0, 0.68, 0.12);
+      hotel.add(porticoRoof);
+
+      for (const px of [-0.39, 0.39]) {
+        const wing = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.14, 0.16, 0.32, 10),
+          facadeMat
+        );
+        wing.position.set(px, 0.315, 0);
+        wing.castShadow = true;
+        hotel.add(wing);
+
+        const wingRing = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.16, 0.15, 0.035, 10),
+          goldMat
+        );
+        wingRing.position.set(px, 0.49, 0);
+        hotel.add(wingRing);
+
+        const miniDome = new THREE.Mesh(
+          new THREE.SphereGeometry(0.14, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2),
+          roofMat
+        );
+        miniDome.position.set(px, 0.505, 0);
+        hotel.add(miniDome);
+      }
+
+      const drum = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.23, 0.25, 0.18, 14),
+        whiteTrimMat
+      );
+      drum.position.y = 0.72;
+      drum.castShadow = true;
+      hotel.add(drum);
+
+      const cupolaRing = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.26, 0.25, 0.045, 14),
+        goldMat
+      );
+      cupolaRing.position.y = 0.825;
+      hotel.add(cupolaRing);
+
+      const goldenCupola = new THREE.Mesh(
+        new THREE.SphereGeometry(0.25, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2),
+        roofMat
+      );
+      goldenCupola.position.y = 0.84;
+      goldenCupola.castShadow = true;
+      hotel.add(goldenCupola);
+
+      const lanternSpire = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.018, 0.055, 0.18, 8),
+        accentGlowMat
+      );
+      lanternSpire.position.y = 1.15;
+      hotel.add(lanternSpire);
+    } else if (architectureStyle === 'cyber_neon') {
+      // Cyber Neon Citadel: Hex Dark-Chrome Core + Neon Sky Rings + Tilted Holo Halo
+      const cyberCore = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.25, 0.33, 0.88, 6),
+        facadeMat
+      );
+      cyberCore.position.y = 0.515;
+      cyberCore.castShadow = true;
+      cyberCore.receiveShadow = true;
+      hotel.add(cyberCore);
+
+      for (const [ry, rad] of [
+        [0.24, 0.35],
+        [0.52, 0.32],
+        [0.8, 0.29],
+      ] as Array<[number, number]>) {
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(rad, 0.022, 6, 18),
+          accentGlowMat
+        );
+        ring.rotation.x = Math.PI / 2;
+        ring.position.y = ry;
+        hotel.add(ring);
+      }
+
+      for (const px of [-0.39, 0.39]) {
+        const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.62, 0.2), facadeMat);
+        pylon.position.set(px, 0.385, 0);
+        pylon.castShadow = true;
+        hotel.add(pylon);
+
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.3, 0.14), accentGlowMat);
+        blade.position.set(px, 0.78, 0);
+        hotel.add(blade);
+      }
+
+      const roofCap = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.26, 0.14, 6), roofMat);
+      roofCap.position.y = 1.02;
+      roofCap.castShadow = true;
+      hotel.add(roofCap);
+
+      const holoHalo = new THREE.Mesh(
+        new THREE.TorusGeometry(0.32, 0.022, 8, 24),
+        accentGlowMat
+      );
+      holoHalo.position.y = 1.16;
+      holoHalo.rotation.set(Math.PI / 2 + 0.28, 0, 0.22);
+      hotel.add(holoHalo);
+
+      const coreCrystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.1, 0), accentGlowMat);
+      coreCrystal.position.y = 1.24;
+      hotel.add(coreCrystal);
     } else {
       // Landmark 81-Inspired Stepped Supertall Metropolis Skyscraper Hotel!
       const centerCore = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.84, 0.38), facadeMat);
@@ -1527,6 +2161,33 @@ export function createOwnershipBuildingSuite(
     } else {
       roofMat.emissiveIntensity = 0;
     }
+
+    if (buildingTheme === 'cyber_neon') {
+      _tmpTint.copy(_tmpBase).lerp(new THREE.Color(0x22d3ee), 0.34);
+      accentGlowMat.color.copy(_tmpTint);
+      accentGlowMat.emissive.copy(_tmpTint);
+      accentGlowMat.emissiveIntensity = 1.05;
+      accentGlowMat.roughness = 0.16;
+      accentGlowMat.metalness = 0.35;
+    } else if (buildingTheme === 'metropolis_glass') {
+      accentGlowMat.color.setHex(0xbae6fd);
+      accentGlowMat.emissive.setHex(0x38bdf8);
+      accentGlowMat.emissiveIntensity = 0.55;
+      accentGlowMat.roughness = 0.12;
+      accentGlowMat.metalness = 0.35;
+    } else if (buildingTheme === 'marble_gold') {
+      accentGlowMat.color.setHex(0xfde047);
+      accentGlowMat.emissive.setHex(0xb45309);
+      accentGlowMat.emissiveIntensity = 0.22;
+      accentGlowMat.roughness = 0.16;
+      accentGlowMat.metalness = 0.85;
+    } else {
+      accentGlowMat.color.copy(_tmpBase);
+      accentGlowMat.emissive.copy(_tmpBase);
+      accentGlowMat.emissiveIntensity = 0.25;
+      accentGlowMat.roughness = 0.25;
+      accentGlowMat.metalness = 0.4;
+    }
   };
 
   const setQualityOptions = (opts: {
@@ -1574,6 +2235,7 @@ export function createOwnershipBuildingSuite(
     padMat.dispose();
     facadeMat.dispose();
     roofMat.dispose();
+    accentGlowMat.dispose();
     levelBadgeMat.dispose();
   };
 

@@ -122,8 +122,9 @@ import {
 } from '../three/buildingAnimator';
 import { createGltfAssetPool, GltfAssetPool } from '../three/gltfAssetPool';
 import {
-  getBuildingThemeMeta,
+  resolveBuildingVisualStyle,
   type BuildingThemeId,
+  type BuildingVisualStyle,
   type DiceSkinId,
 } from '../game/cosmetics';
 import { isGameFontsReadySync, whenAllGameFontsLoaded } from '../utils/fontLoader';
@@ -2672,10 +2673,9 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
             const ownerTheme: BuildingThemeId =
               owner?.cosmetics?.buildingTheme ?? 'regional_default';
             const ownerSignature = owner ? `${owner.color}|${ownerTheme}` : '';
-            const desiredArchStyle: RegionalArchitectureStyle =
+            const desiredArchStyle: BuildingVisualStyle =
               isOwned && owner
-                ? (getBuildingThemeMeta(ownerTheme).architectureOverride ??
-                    entry.defaultArchitectureStyle)
+                ? resolveBuildingVisualStyle(ownerTheme, entry.defaultArchitectureStyle)
                 : isFreshReset
                   ? entry.defaultArchitectureStyle
                   : entry.buildingSuite.architectureStyle;

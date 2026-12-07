@@ -3,7 +3,12 @@ import { getTokenFinishMeta, type TokenFinishId } from '../game/cosmetics';
 import { GraphicsQualityTier, PlayerState } from '../game/types';
 import { AnimationDirector, createManagedGsapTimeline } from './animationDirector';
 import { CharacterClipName, CHARACTER_CLIP_NAMES, GltfAssetPool } from './gltfAssetPool';
-import { createPlayerTokenMesh, NightLightingPalette } from './models';
+import {
+  createPlayerTokenMesh,
+  createTokenFinishPedestalGroup,
+  NightLightingPalette,
+  type TokenFinishPedestalRefs,
+} from './models';
 
 export type PawnReactionKind =
   | 'anticipation'
@@ -60,8 +65,7 @@ interface ManagedPlayerEntry {
   generation: number;
   rootGroup: THREE.Group;
   visualSlot: THREE.Group;
-  auraMesh: THREE.Mesh;
-  auraMat: THREE.MeshBasicMaterial;
+  pedestalRefs: TokenFinishPedestalRefs;
   fallbackMesh: THREE.Group | null;
   rigRoot: THREE.Object3D | null;
   mixer: THREE.AnimationMixer | null;
@@ -81,10 +85,6 @@ const LOOP_CLIPS = new Set<CharacterClipName>([
 ]);
 
 const DEFAULT_FALLBACK_REST_YAW = Math.PI / 4;
-
-const SHARED_PEDESTAL_AURA_GEO = new THREE.RingGeometry(0.4, 0.52, 28);
-SHARED_PEDESTAL_AURA_GEO.rotateX(-Math.PI / 2);
-SHARED_PEDESTAL_AURA_GEO.userData.sharedStatic = true;
 
 /**
  * Wraps shortest angular delta `(to - from)` strictly into `[-PI, PI]`.
@@ -240,23 +240,15 @@ export function applyOwnerColorTintToRig(
   });
 }
 
-function syncPedestalAura(
-  entry: Pick<ManagedPlayerEntry, 'auraMesh' | 'auraMat'>,
+function rebuildPedestalForEntry(
+  entry: ManagedPlayerEntry,
   colorHex: string,
   tokenFinish: TokenFinishId
 ): void {
-  const finishMeta = getTokenFinishMeta(tokenFinish);
-  if (!finishMeta.showPedestalAura) {
-    entry.auraMesh.visible = false;
-    return;
-  }
-  const ownerColor = new THREE.Color(colorHex);
-  if (finishMeta.auraTintMix > 0) {
-    ownerColor.lerp(new THREE.Color(finishMeta.auraTintHex), finishMeta.auraTintMix);
-  }
-  entry.auraMat.color.copy(ownerColor);
-  entry.auraMat.opacity = finishMeta.auraOpacity;
-  entry.auraMesh.visible = true;
+  entry.pedestalRefs.dispose();
+  const nextPedestal = createTokenFinishPedestalGroup(colorHex, tokenFinish);
+  entry.pedestalRefs = nextPedestal;
+  entry.rootGroup.add(nextPedestal.group);
 }
 
 function disposeFallbackMesh(group: THREE.Group | null): void {
@@ -360,8 +352,7 @@ export function createCharacterRigController(
     }
     disposeFallbackMesh(entry.fallbackMesh);
     disposeRigMaterials(entry.rigRoot);
-    entry.auraMesh.removeFromParent();
-    entry.auraMat.dispose();
+    entry.pedestalRefs.dispose();
     entry.fallbackMesh = null;
     entry.rigRoot = null;
     entry.mixer = null;
@@ -493,7 +484,7 @@ export function createCharacterRigController(
             existing.fallbackMesh = nextFallback;
             existing.visualSlot.add(nextFallback);
           }
-          syncPedestalAura(existing, player.color, nextFinish);
+          rebuildPedestalForEntry(existing, player.color, nextFinish);
         }
         return existing.rootGroup;
       }
@@ -507,17 +498,8 @@ export function createCharacterRigController(
     rootGroup.userData.color = player.color;
     rootGroup.position.copy(initialWorldPos);
 
-    const auraMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const auraMesh = new THREE.Mesh(SHARED_PEDESTAL_AURA_GEO, auraMat);
-    auraMesh.position.y = 0.025;
-    auraMesh.visible = false;
-    rootGroup.add(auraMesh);
+    const pedestalRefs = createTokenFinishPedestalGroup(player.color, nextFinish);
+    rootGroup.add(pedestalRefs.group);
 
     const visualSlot = new THREE.Group();
     const fallbackMesh = createPlayerTokenMesh(
@@ -538,8 +520,7 @@ export function createCharacterRigController(
       generation: 1,
       rootGroup,
       visualSlot,
-      auraMesh,
-      auraMat,
+      pedestalRefs,
       fallbackMesh,
       rigRoot: null,
       mixer: null,
@@ -551,7 +532,6 @@ export function createCharacterRigController(
       bankrupt: player.bankrupt,
       ceremonyRole: 'none',
     };
-    syncPedestalAura(entry, player.color, nextFinish);
     entries.set(player.id, entry);
     beginAsyncGlbUpgrade(entry);
     return rootGroup;
