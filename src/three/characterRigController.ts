@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getTokenFinishMeta, type TokenFinishId } from '../game/cosmetics';
 import { GraphicsQualityTier, PlayerState } from '../game/types';
 import { AnimationDirector, createManagedGsapTimeline } from './animationDirector';
 import { CharacterClipName, CHARACTER_CLIP_NAMES, GltfAssetPool } from './gltfAssetPool';
@@ -55,9 +56,12 @@ interface ManagedPlayerEntry {
   playerId: number;
   tokenType: PlayerState['tokenType'];
   colorHex: string;
+  tokenFinish: TokenFinishId;
   generation: number;
   rootGroup: THREE.Group;
   visualSlot: THREE.Group;
+  auraMesh: THREE.Mesh;
+  auraMat: THREE.MeshBasicMaterial;
   fallbackMesh: THREE.Group | null;
   rigRoot: THREE.Object3D | null;
   mixer: THREE.AnimationMixer | null;
@@ -77,6 +81,10 @@ const LOOP_CLIPS = new Set<CharacterClipName>([
 ]);
 
 const DEFAULT_FALLBACK_REST_YAW = Math.PI / 4;
+
+const SHARED_PEDESTAL_AURA_GEO = new THREE.RingGeometry(0.4, 0.52, 28);
+SHARED_PEDESTAL_AURA_GEO.rotateX(-Math.PI / 2);
+SHARED_PEDESTAL_AURA_GEO.userData.sharedStatic = true;
 
 /**
  * Wraps shortest angular delta `(to - from)` strictly into `[-PI, PI]`.
@@ -158,10 +166,44 @@ export function computeHopKinematics(
  * Safely clones owner-tinted materials on a GLB clone without mutating cached templates
  * and marks all template geometries `sharedStatic = true`.
  */
-export function applyOwnerColorTintToRig(root: THREE.Object3D, colorHex: string): void {
+export function applyOwnerColorTintToRig(
+  root: THREE.Object3D,
+  colorHex: string,
+  tokenFinish: TokenFinishId = 'classic'
+): void {
+  const finishMeta = getTokenFinishMeta(tokenFinish);
   const primary = new THREE.Color(colorHex);
-  const darker = primary.clone().multiplyScalar(0.74);
+  const styledPrimary =
+    finishMeta.suitTintMix > 0
+      ? primary
+          .clone()
+          .lerp(new THREE.Color(finishMeta.suitTintHex), finishMeta.suitTintMix)
+      : primary.clone();
+  const darker = styledPrimary.clone().multiplyScalar(0.74);
   const clonedMap = new Map<THREE.Material, THREE.Material>();
+
+  const applyProps = (mat: THREE.Material, isSuit: boolean): void => {
+    if (mat instanceof THREE.MeshStandardMaterial) {
+      mat.color.copy(isSuit ? styledPrimary : darker);
+      mat.roughness = isSuit
+        ? finishMeta.roughness
+        : Math.min(0.8, finishMeta.roughness + 0.14);
+      mat.metalness = finishMeta.metalness;
+      if (finishMeta.ownerEmissiveIntensity > 0) {
+        mat.emissive.copy(primary);
+        mat.emissiveIntensity = isSuit
+          ? finishMeta.ownerEmissiveIntensity
+          : finishMeta.ownerEmissiveIntensity * 0.65;
+      } else {
+        mat.emissive.setHex(0x000000);
+        mat.emissiveIntensity = 0;
+      }
+      if (mat instanceof THREE.MeshPhysicalMaterial) {
+        mat.clearcoat = finishMeta.clearcoat;
+      }
+      mat.needsUpdate = true;
+    }
+  };
 
   const tintMaterial = (mat: THREE.Material): THREE.Material => {
     const isSuit = mat.name === 'mat_suit';
@@ -169,15 +211,16 @@ export function applyOwnerColorTintToRig(root: THREE.Object3D, colorHex: string)
     if (!isSuit && !isSuitDark) {
       return mat;
     }
+    if (mat.userData?.rigInstanceCloned) {
+      applyProps(mat, isSuit);
+      return mat;
+    }
     const existing = clonedMap.get(mat);
     if (existing) return existing;
 
     const cloned = mat.clone();
     cloned.userData = { ...cloned.userData, rigInstanceCloned: true };
-    if (cloned instanceof THREE.MeshStandardMaterial) {
-      cloned.color.copy(isSuit ? primary : darker);
-      cloned.needsUpdate = true;
-    }
+    applyProps(cloned, isSuit);
     clonedMap.set(mat, cloned);
     return cloned;
   };
@@ -195,6 +238,25 @@ export function applyOwnerColorTintToRig(root: THREE.Object3D, colorHex: string)
       mesh.material = tintMaterial(mesh.material);
     }
   });
+}
+
+function syncPedestalAura(
+  entry: Pick<ManagedPlayerEntry, 'auraMesh' | 'auraMat'>,
+  colorHex: string,
+  tokenFinish: TokenFinishId
+): void {
+  const finishMeta = getTokenFinishMeta(tokenFinish);
+  if (!finishMeta.showPedestalAura) {
+    entry.auraMesh.visible = false;
+    return;
+  }
+  const ownerColor = new THREE.Color(colorHex);
+  if (finishMeta.auraTintMix > 0) {
+    ownerColor.lerp(new THREE.Color(finishMeta.auraTintHex), finishMeta.auraTintMix);
+  }
+  entry.auraMat.color.copy(ownerColor);
+  entry.auraMat.opacity = finishMeta.auraOpacity;
+  entry.auraMesh.visible = true;
 }
 
 function disposeFallbackMesh(group: THREE.Group | null): void {
@@ -298,6 +360,8 @@ export function createCharacterRigController(
     }
     disposeFallbackMesh(entry.fallbackMesh);
     disposeRigMaterials(entry.rigRoot);
+    entry.auraMesh.removeFromParent();
+    entry.auraMat.dispose();
     entry.fallbackMesh = null;
     entry.rigRoot = null;
     entry.mixer = null;
@@ -320,7 +384,7 @@ export function createCharacterRigController(
         return;
       }
 
-      applyOwnerColorTintToRig(cloned.scene, entry.colorHex);
+      applyOwnerColorTintToRig(cloned.scene, entry.colorHex, entry.tokenFinish);
       cloned.scene.position.set(0, 0, 0);
 
       // Swap fallback procedural pawn cleanly out for rigged GLB
@@ -405,24 +469,31 @@ export function createCharacterRigController(
     player: PlayerState,
     initialWorldPos: THREE.Vector3
   ): THREE.Group => {
+    const nextFinish: TokenFinishId = player.cosmetics?.tokenFinish ?? 'classic';
     const existing = entries.get(player.id);
     if (existing) {
       if (existing.tokenType === player.tokenType) {
-        if (existing.colorHex !== player.color) {
+        if (
+          existing.colorHex !== player.color ||
+          existing.tokenFinish !== nextFinish
+        ) {
           existing.colorHex = player.color;
+          existing.tokenFinish = nextFinish;
           existing.rootGroup.userData.color = player.color;
           if (existing.rigRoot) {
-            applyOwnerColorTintToRig(existing.rigRoot, player.color);
+            applyOwnerColorTintToRig(existing.rigRoot, player.color, nextFinish);
           } else if (existing.fallbackMesh) {
             disposeFallbackMesh(existing.fallbackMesh);
             const nextFallback = createPlayerTokenMesh(
               player.tokenType,
               player.color,
-              nightPalette
+              nightPalette,
+              nextFinish
             );
             existing.fallbackMesh = nextFallback;
             existing.visualSlot.add(nextFallback);
           }
+          syncPedestalAura(existing, player.color, nextFinish);
         }
         return existing.rootGroup;
       }
@@ -436,11 +507,24 @@ export function createCharacterRigController(
     rootGroup.userData.color = player.color;
     rootGroup.position.copy(initialWorldPos);
 
+    const auraMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const auraMesh = new THREE.Mesh(SHARED_PEDESTAL_AURA_GEO, auraMat);
+    auraMesh.position.y = 0.025;
+    auraMesh.visible = false;
+    rootGroup.add(auraMesh);
+
     const visualSlot = new THREE.Group();
     const fallbackMesh = createPlayerTokenMesh(
       player.tokenType,
       player.color,
-      nightPalette
+      nightPalette,
+      nextFinish
     );
     visualSlot.add(fallbackMesh);
     rootGroup.add(visualSlot);
@@ -450,9 +534,12 @@ export function createCharacterRigController(
       playerId: player.id,
       tokenType: player.tokenType,
       colorHex: player.color,
+      tokenFinish: nextFinish,
       generation: 1,
       rootGroup,
       visualSlot,
+      auraMesh,
+      auraMat,
       fallbackMesh,
       rigRoot: null,
       mixer: null,
@@ -464,6 +551,7 @@ export function createCharacterRigController(
       bankrupt: player.bankrupt,
       ceremonyRole: 'none',
     };
+    syncPedestalAura(entry, player.color, nextFinish);
     entries.set(player.id, entry);
     beginAsyncGlbUpgrade(entry);
     return rootGroup;

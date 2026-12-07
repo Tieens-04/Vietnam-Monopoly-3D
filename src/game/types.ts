@@ -1,3 +1,5 @@
+import type { PlayerCosmeticLoadout } from './cosmetics';
+
 export enum TileKind {
   START = 'START',
   LOST_ISLAND = 'LOST_ISLAND',
@@ -74,6 +76,7 @@ export interface PlayerSetupConfig {
   colorName: string;
   tokenType: 'car' | 'yacht' | 'jet' | 'crown';
   teamId?: TeamId;
+  cosmetics?: PlayerCosmeticLoadout;
 }
 
 export interface PlayerState {
@@ -97,6 +100,7 @@ export interface PlayerState {
   rerollCharges?: number;
   onlineConnected?: boolean;
   onlineBotTakeover?: boolean;
+  cosmetics?: PlayerCosmeticLoadout;
 }
 
 export type CardDeckType = 'CHANCE';

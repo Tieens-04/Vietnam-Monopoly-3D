@@ -366,6 +366,7 @@ export const BuyoutDecisionModal: React.FC<BuyoutDecisionModalProps> = ({
             <PlayerAvatar3D
               archetype={owner.tokenType}
               phaseSeed={owner.id}
+              cosmetics={owner.cosmetics}
               size="sm"
             />
             <div className="min-w-0">

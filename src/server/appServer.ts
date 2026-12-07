@@ -5,8 +5,23 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { COSMETIC_CATALOG, type PlayerCosmeticLoadout } from '../game/cosmetics';
 import type { BotQuipPayload } from '../game/types';
 import { generateOfflineBotQuip } from '../game/visualTheme';
+import {
+  AccountStoreError,
+  LocalFileAccountStore,
+  createAccountStore,
+  type AccountStore,
+} from './accountStore';
+import {
+  AUTH_COOKIE_NAME,
+  AUTH_TOKEN_TTL_MS,
+  extractAuthTokenFromRequest,
+  resolveAuthTokenSecret,
+  signAuthToken,
+  verifyAuthToken,
+} from './authService';
 import { attachMultiplayerWebSocketServer, type MultiplayerWsServerHandle } from './wsServer';
 
 interface BotQuipRequestBody {
@@ -24,6 +39,72 @@ interface BotQuipRequestBody {
 const BT_PROMPT_MULTIPLIER = 1;
 const DEFAULT_BOT_QUIP_RATE_LIMIT_MAX = 20;
 const DEFAULT_BOT_QUIP_RATE_LIMIT_WINDOW_MS = 60_000;
+const DEFAULT_AUTH_RATE_LIMIT_MAX = 25;
+const DEFAULT_AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
+
+function createIpRateLimiter(maxRequests: number, windowMs: number): (ip: string) => boolean {
+  const timestampsByIp = new Map<string, number[]>();
+  return (ip: string) => {
+    const now = Date.now();
+    const list = timestampsByIp.get(ip) ?? [];
+    while (list.length > 0 && now - list[0] >= windowMs) {
+      list.shift();
+    }
+    if (list.length >= maxRequests) {
+      timestampsByIp.set(ip, list);
+      return false;
+    }
+    list.push(now);
+    timestampsByIp.set(ip, list);
+    if (timestampsByIp.size > 1000) {
+      for (const [k, ts] of timestampsByIp) {
+        if (ts.length === 0 || now - ts[ts.length - 1] >= windowMs) {
+          timestampsByIp.delete(k);
+        }
+      }
+    }
+    return true;
+  };
+}
+
+function setAuthCookie(req: Request, res: Response, token: string): void {
+  const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const maxAgeSec = Math.floor(AUTH_TOKEN_TTL_MS / 1000);
+  const parts = [
+    `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${maxAgeSec}`,
+  ];
+  if (isSecure) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearAuthCookie(req: Request, res: Response): void {
+  const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [
+    `${AUTH_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (isSecure) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function handleAccountRouteError(res: Response, err: unknown): void {
+  if (err instanceof AccountStoreError) {
+    res.status(err.statusCode).json({ error: err.message, code: err.code });
+    return;
+  }
+  res.status(500).json({ error: 'Đã có lỗi máy chủ khi xử lý tài khoản.' });
+}
 
 function sanitizePromptField(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
@@ -485,13 +566,18 @@ export interface CreateAppServerOptions {
   enableVite?: boolean;
   botQuipRateLimitMax?: number;
   botQuipRateLimitWindowMs?: number;
+  authRateLimitMax?: number;
+  authRateLimitWindowMs?: number;
   generateBotQuip?: (payload: BotQuipPayload) => Promise<string | null>;
+  accountStore?: AccountStore;
+  authTokenSecret?: string;
 }
 
 export interface CreatedAppServer {
   app: express.Express;
   httpServer: http.Server;
   wsHandle: MultiplayerWsServerHandle;
+  accountStore: AccountStore;
   close: () => Promise<void>;
 }
 
@@ -528,20 +614,202 @@ export async function createAppServer(
     next(err);
   });
 
+  const isTestRuntime =
+    process.env.NODE_ENV === 'test' ||
+    Boolean(process.env.NODE_TEST_CONTEXT) ||
+    process.argv.some((arg) => arg.includes('.test.'));
+
+  const accountStore: AccountStore =
+    options.accountStore ??
+    (isTestRuntime
+      ? new LocalFileAccountStore(null)
+      : createAccountStore({
+          mongoUri: process.env.MONGODB_URI,
+          localFilePath: path.resolve(process.cwd(), '.data', 'accounts.json'),
+        }));
+  await accountStore.init();
+
+  const tokenSecret = resolveAuthTokenSecret(options.authTokenSecret);
   const httpServer = http.createServer(app);
   const wsHandle = attachMultiplayerWebSocketServer(httpServer, {
     generateBotQuip: options.generateBotQuip ?? generateOptionalOnlineBotQuip,
+    accountStore,
+    verifyAuthToken: (token) => verifyAuthToken(token, tokenSecret),
   });
 
-  const rateMax = options.botQuipRateLimitMax ?? DEFAULT_BOT_QUIP_RATE_LIMIT_MAX;
-  const rateWindowMs = options.botQuipRateLimitWindowMs ?? DEFAULT_BOT_QUIP_RATE_LIMIT_WINDOW_MS;
-  const ipTimestamps = new Map<string, number[]>();
+  const checkBotQuipLimit = createIpRateLimiter(
+    options.botQuipRateLimitMax ?? DEFAULT_BOT_QUIP_RATE_LIMIT_MAX,
+    options.botQuipRateLimitWindowMs ?? DEFAULT_BOT_QUIP_RATE_LIMIT_WINDOW_MS
+  );
+  const checkAuthLimit = createIpRateLimiter(
+    options.authRateLimitMax ?? DEFAULT_AUTH_RATE_LIMIT_MAX,
+    options.authRateLimitWindowMs ?? DEFAULT_AUTH_RATE_LIMIT_WINDOW_MS
+  );
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.status(200).json({
       ok: true,
       rooms: wsHandle.roomManager.getActiveRoomCount(),
+      accountBackend: accountStore.backendKind,
     });
+  });
+
+  app.get('/api/cosmetics/catalog', (_req: Request, res: Response) => {
+    res.status(200).json({ items: COSMETIC_CATALOG });
+  });
+
+  app.post('/api/auth/register', async (req: Request, res: Response) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkAuthLimit(ip)) {
+      res.status(429).json({ error: 'Thao tác đăng ký quá nhanh. Vui lòng thử lại sau.' });
+      return;
+    }
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      res.status(400).json({ error: 'Dữ liệu đăng ký không hợp lệ.' });
+      return;
+    }
+    const body = req.body as { username?: unknown; password?: unknown; displayName?: unknown };
+    try {
+      const account = await accountStore.createAccount({
+        username: typeof body.username === 'string' ? body.username : '',
+        password: typeof body.password === 'string' ? body.password : '',
+        displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
+      });
+      const authToken = signAuthToken(
+        { accountId: account.accountId, username: account.username },
+        tokenSecret
+      );
+      setAuthCookie(req, res, authToken);
+      res.status(201).json({ authToken, account });
+    } catch (err) {
+      handleAccountRouteError(res, err);
+    }
+  });
+
+  app.post('/api/auth/login', async (req: Request, res: Response) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkAuthLimit(ip)) {
+      res.status(429).json({ error: 'Thử đăng nhập quá nhiều lần. Vui lòng chờ 1 phút.' });
+      return;
+    }
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      res.status(400).json({ error: 'Dữ liệu đăng nhập không hợp lệ.' });
+      return;
+    }
+    const body = req.body as { username?: unknown; password?: unknown };
+    const username = typeof body.username === 'string' ? body.username : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    try {
+      const account = await accountStore.authenticateUser(username, password);
+      if (!account) {
+        res.status(401).json({ error: 'Sai tên đăng nhập hoặc mật khẩu.' });
+        return;
+      }
+      const authToken = signAuthToken(
+        { accountId: account.accountId, username: account.username },
+        tokenSecret
+      );
+      setAuthCookie(req, res, authToken);
+      res.status(200).json({ authToken, account });
+    } catch (err) {
+      handleAccountRouteError(res, err);
+    }
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    clearAuthCookie(req, res);
+    res.status(200).json({ ok: true });
+  });
+
+  app.get('/api/auth/me', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const token = extractAuthTokenFromRequest(req);
+    const claims = verifyAuthToken(token, tokenSecret);
+    if (!claims) {
+      res.status(200).json({ account: null });
+      return;
+    }
+    try {
+      const account = await accountStore.findById(claims.accountId);
+      res.status(200).json({ account });
+    } catch (err) {
+      handleAccountRouteError(res, err);
+    }
+  });
+
+  app.patch('/api/account/profile', async (req: Request, res: Response) => {
+    const token = extractAuthTokenFromRequest(req);
+    const claims = verifyAuthToken(token, tokenSecret);
+    if (!claims) {
+      res.status(401).json({ error: 'Vui lòng đăng nhập để cập nhật hồ sơ.' });
+      return;
+    }
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      res.status(400).json({ error: 'Dữ liệu cập nhật không hợp lệ.' });
+      return;
+    }
+    const body = req.body as { displayName?: unknown };
+    if (typeof body.displayName !== 'string') {
+      res.status(400).json({ error: 'Tên hiển thị không hợp lệ.' });
+      return;
+    }
+    try {
+      const account = await accountStore.updateDisplayName(claims.accountId, body.displayName);
+      res.status(200).json({ account });
+    } catch (err) {
+      handleAccountRouteError(res, err);
+    }
+  });
+
+  app.post('/api/shop/purchase', async (req: Request, res: Response) => {
+    const token = extractAuthTokenFromRequest(req);
+    const claims = verifyAuthToken(token, tokenSecret);
+    if (!claims) {
+      res.status(401).json({ error: 'Vui lòng đăng nhập để mua vật phẩm trong Shop.' });
+      return;
+    }
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      res.status(400).json({ error: 'Yêu cầu mua hàng không hợp lệ.' });
+      return;
+    }
+    const body = req.body as { itemId?: unknown };
+    if (typeof body.itemId !== 'string' || !body.itemId.trim()) {
+      res.status(400).json({ error: 'Thiếu mã vật phẩm cần mua.' });
+      return;
+    }
+    try {
+      const account = await accountStore.purchaseCosmeticItem(
+        claims.accountId,
+        body.itemId.trim()
+      );
+      res.status(200).json({ account });
+    } catch (err) {
+      handleAccountRouteError(res, err);
+    }
+  });
+
+  app.put('/api/account/loadout', async (req: Request, res: Response) => {
+    const token = extractAuthTokenFromRequest(req);
+    const claims = verifyAuthToken(token, tokenSecret);
+    if (!claims) {
+      res.status(401).json({ error: 'Vui lòng đăng nhập để đổi trang bị.' });
+      return;
+    }
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      res.status(400).json({ error: 'Dữ liệu trang bị không hợp lệ.' });
+      return;
+    }
+    const raw = req.body as { loadout?: unknown } & Record<string, unknown>;
+    const loadoutPayload =
+      raw.loadout && typeof raw.loadout === 'object' && !Array.isArray(raw.loadout)
+        ? (raw.loadout as Partial<PlayerCosmeticLoadout>)
+        : (raw as Partial<PlayerCosmeticLoadout>);
+    try {
+      const account = await accountStore.equipLoadout(claims.accountId, loadoutPayload);
+      res.status(200).json({ account });
+    } catch (err) {
+      handleAccountRouteError(res, err);
+    }
   });
 
   app.get('/api/rtc-config', async (_req: Request, res: Response) => {
@@ -554,26 +822,11 @@ export async function createAppServer(
 
   app.post('/api/bot-quip', (req: Request, res: Response) => {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    const now = Date.now();
-    const list = ipTimestamps.get(ip) ?? [];
-    while (list.length > 0 && now - list[0] >= rateWindowMs) {
-      list.shift();
-    }
-    if (list.length >= rateMax) {
-      ipTimestamps.set(ip, list);
+    if (!checkBotQuipLimit(ip)) {
       res.status(429).json({
         error: 'Quá nhiều yêu cầu bình luận Bot AI. Vui lòng thử lại sau.',
       });
       return;
-    }
-    list.push(now);
-    ipTimestamps.set(ip, list);
-    if (ipTimestamps.size > 1000) {
-      for (const [k, ts] of ipTimestamps) {
-        if (ts.length === 0 || now - ts[ts.length - 1] >= rateWindowMs) {
-          ipTimestamps.delete(k);
-        }
-      }
     }
     void handleBotQuip(req, res);
   });
@@ -602,7 +855,17 @@ export async function createAppServer(
     ];
     const distPath = distCandidates.find((d) => fs.existsSync(d)) || distCandidates[0];
     if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
+      app.use(
+        express.static(distPath, {
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith(`${path.sep}sw.js`) || filePath.endsWith('/sw.js')) {
+              res.setHeader('Cache-Control', 'no-cache');
+            } else if (filePath.endsWith('.webmanifest')) {
+              res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            }
+          },
+        })
+      );
     }
     app.get('*', (_req: Request, res: Response) => {
       const indexHtml = path.join(distPath, 'index.html');
@@ -616,6 +879,7 @@ export async function createAppServer(
 
   const close = async () => {
     await wsHandle.close();
+    await accountStore.close();
     if (viteClose) {
       await viteClose();
     }
@@ -624,7 +888,7 @@ export async function createAppServer(
     });
   };
 
-  return { app, httpServer, wsHandle, close };
+  return { app, httpServer, wsHandle, accountStore, close };
 }
 
 export async function startServer(): Promise<http.Server> {

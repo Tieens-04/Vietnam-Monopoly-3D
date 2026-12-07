@@ -46,6 +46,7 @@ import {
   clampSpeechBubbleToViewport,
   computeSafeBoardCameraPose,
   getCityVisualProfile,
+  RegionalArchitectureStyle,
 } from '../game/visualTheme';
 import {
   CornerDioramaAnimRefs,
@@ -120,10 +121,21 @@ import {
   detectNewlyCompletedMonopolies,
 } from '../three/buildingAnimator';
 import { createGltfAssetPool, GltfAssetPool } from '../three/gltfAssetPool';
+import {
+  getBuildingThemeMeta,
+  type BuildingThemeId,
+  type DiceSkinId,
+} from '../game/cosmetics';
 import { isGameFontsReadySync, whenAllGameFontsLoaded } from '../utils/fontLoader';
+import { triggerHaptic } from '../utils/mobileHelpers';
 
 export interface MonopolyCanvasHandle {
-  animateDiceRoll: (die1: number, die2: number, speedMultiplier: number) => Promise<void>;
+  animateDiceRoll: (
+    die1: number,
+    die2: number,
+    speedMultiplier: number,
+    diceSkin?: DiceSkinId
+  ) => Promise<void>;
   animateTokenPath: (
     playerId: number,
     tilePath: number[],
@@ -183,6 +195,7 @@ interface TileVisualEntry {
   flip180: boolean;
   lastTabSignature: string;
   buildingSuite: OwnershipBuildingSuiteRefs | null;
+  defaultArchitectureStyle: RegionalArchitectureStyle;
   lastOwnerSignature: string;
   lastBadgeSignature: string;
   displayedLevel: number;
@@ -196,6 +209,8 @@ interface ActiveDiceAnim {
   duration: number;
   trajectory: SimulatedDiceTrajectory;
   nextCollisionIdx: number;
+  diceSkin: DiceSkinId;
+  isDoubles: boolean;
   resolve: () => void;
 }
 
@@ -495,6 +510,11 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
     const tileEntriesRef = useRef<TileVisualEntry[]>([]);
     const tokenGroupsRef = useRef<Map<number, THREE.Group>>(new Map());
     const diceMeshesRef = useRef<[THREE.Mesh, THREE.Mesh] | null>(null);
+    const diceSkinCacheRef = useRef<Map<DiceSkinId, THREE.MeshPhysicalMaterial[]>>(
+      new Map()
+    );
+    const activeDiceSkinRef = useRef<DiceSkinId>('classic');
+    const diceMaxAnisoRef = useRef<number>(4);
     const activeDiceAnimRef = useRef<ActiveDiceAnim | null>(null);
     const activeHopAnimRef = useRef<ActiveHopAnim | null>(null);
     const pendingTileLatchesRef = useRef<Map<number, PendingTokenLandingLatch>>(
@@ -556,7 +576,32 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       matchMode,
     ]);
 
+    const applyDiceSkin = (skinId: DiceSkinId) => {
+      const safeSkin: DiceSkinId = skinId || 'classic';
+      const dice = diceMeshesRef.current;
+      if (!dice) return;
+      if (activeDiceSkinRef.current === safeSkin && dice[0].material) return;
+      let mats = diceSkinCacheRef.current.get(safeSkin);
+      if (!mats) {
+        mats = createDiceFaceMaterials(
+          DICE_BOX_FACE_VALUES,
+          diceMaxAnisoRef.current,
+          safeSkin
+        );
+        diceSkinCacheRef.current.set(safeSkin, mats);
+      }
+      dice[0].material = mats;
+      dice[1].material = mats;
+      activeDiceSkinRef.current = safeSkin;
+    };
+
     useEffect(() => {
+      if (!activeDiceAnimRef.current) {
+        const activeP = players.find((p) => p.id === activePlayerId);
+        if (activeP) {
+          applyDiceSkin(activeP.cosmetics?.diceSkin ?? 'classic');
+        }
+      }
       if (!isBoardOccluded) {
         wakeRenderRef.current?.();
       }
@@ -565,6 +610,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       selectedTileIndex,
       selectableTileIndices,
       activePlayerId,
+      players,
       debtPlayerId,
       turnTimeLeft,
       turnCount,
@@ -740,7 +786,12 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         }
         wakeRenderRef.current?.(true);
       },
-      animateDiceRoll: (die1: number, die2: number, speedMultiplier: number) => {
+      animateDiceRoll: (
+        die1: number,
+        die2: number,
+        speedMultiplier: number,
+        diceSkin?: DiceSkinId
+      ) => {
         cameraDirectorRef.current?.onDiceRollStarted();
         return new Promise<void>((resolve) => {
           let settled = false;
@@ -760,12 +811,21 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
             return;
           }
 
+          const resolvedSkin =
+            diceSkin ??
+            playersRef.current.find((p) => p.id === activePlayerIdRef.current)?.cosmetics
+              ?.diceSkin ??
+            'classic';
+          applyDiceSkin(resolvedSkin);
+
           const trajectory = simulateDeterministicDiceRoll(die1, die2);
           activeDiceAnimRef.current = {
             elapsed: 0,
             duration: Math.max(0.62, trajectory.duration / Math.max(0.25, speedMultiplier)),
             trajectory,
             nextCollisionIdx: 0,
+            diceSkin: resolvedSkin,
+            isDoubles: die1 === die2,
             resolve: resolveOnce,
           };
           wakeRenderRef.current?.();
@@ -928,6 +988,10 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       renderer.shadowMap.autoUpdate = false;
       renderer.shadowMap.type =
         currentProfile.tier === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+      renderer.domElement.style.touchAction = 'none';
+      renderer.domElement.style.userSelect = 'none';
+      (renderer.domElement.style as unknown as Record<string, string>).webkitTouchCallout =
+        'none';
 
       container.innerHTML = '';
       container.appendChild(renderer.domElement);
@@ -1175,6 +1239,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       // OrbitControls locked gently around clean isometric range (dynamic maxDistance for portrait screens)
       let controlsChangedThisFrame = false;
       let isOrbitDragging = false;
+      let cancelTouchLongPress: () => void = () => {};
       const prevFrameCamPos = new THREE.Vector3();
       const controls = new OrbitControls(camera, renderer.domElement);
       controls.target.copy(_scratchDefaultCamTarget);
@@ -1191,6 +1256,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       };
       controls.addEventListener('start', () => {
         isOrbitDragging = true;
+        cancelTouchLongPress();
         cameraDirector.onUserOrbitStart(camera.position, controls.target);
         setAvatarOrbitSuspended(true);
         requestRender();
@@ -1584,15 +1650,17 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
 
         // Full-Color Regional Ownership 3D Miniature Buildings on PROPERTY & RESORT tiles
         let buildingSuite: OwnershipBuildingSuiteRefs | null = null;
+        let defaultArchitectureStyle: RegionalArchitectureStyle = 'metropolis';
         if (isOwnable) {
           const visualProfile = getCityVisualProfile(tile.index);
+          defaultArchitectureStyle = visualProfile.architectureStyle;
           buildingSuite = createOwnershipBuildingSuite(
             tf.width,
             tf.depth,
             TILE_SURFACE_Y,
             nightPalette,
             maxAniso,
-            visualProfile.architectureStyle
+            defaultArchitectureStyle
           );
           buildingSuite.setQualityOptions({
             shadowsEnabled: currentProfile.shadowsEnabled,
@@ -1616,6 +1684,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           flip180,
           lastTabSignature,
           buildingSuite,
+          defaultArchitectureStyle,
           lastOwnerSignature: '',
           lastBadgeSignature: '',
           displayedLevel: -1,
@@ -1659,9 +1728,12 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       scene.add(activeRing);
       activeRingRef.current = activeRing;
 
-      // 2 Oversized Glossy Hot-Pink Rounded Clearcoat 3D Dice sharing a single 6-face PBR material array (-12 GPU textures!)
+      // 2 Oversized Glossy Rounded Clearcoat 3D Dice sharing a cached 6-face PBR material array per skin
+      diceMaxAnisoRef.current = maxAniso;
       const diceGeo = new RoundedBoxGeometry(DICE_SIZE, DICE_SIZE, DICE_SIZE, 5, 0.135);
-      const diceMats = createDiceFaceMaterials(DICE_BOX_FACE_VALUES, maxAniso);
+      const diceMats = createDiceFaceMaterials(DICE_BOX_FACE_VALUES, maxAniso, 'classic');
+      diceSkinCacheRef.current.set('classic', diceMats);
+      activeDiceSkinRef.current = 'classic';
       const dieMesh1 = new THREE.Mesh(diceGeo, diceMats);
       const dieMesh2 = new THREE.Mesh(diceGeo, diceMats);
       dieMesh1.castShadow = true;
@@ -1803,10 +1875,27 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       let lastRightUpAt = 0;
       let hoveredTileIdx: number | null = null;
       let lastMoveCheck = 0;
+      let activePrimaryPointerId: number | null = null;
+      let activePrimaryPointerType = 'mouse';
+      let longPressTimerId: number | null = null;
+      let longPressTriggered = false;
+      const activeTouchIds = new Set<number>();
+
+      const clearLongPressTimer = () => {
+        if (longPressTimerId !== null) {
+          window.clearTimeout(longPressTimerId);
+          longPressTimerId = null;
+        }
+      };
+      cancelTouchLongPress = clearLongPressTimer;
 
       clearHoverOnOccludeRef.current = () => {
+        clearLongPressTimer();
         pointerDownOnCanvas = false;
         rightDownActive = false;
+        activePrimaryPointerId = null;
+        activeTouchIds.clear();
+        longPressTriggered = false;
         maxRightDragDist = 0;
         if (hoveredTileIdx !== null) {
           hoveredTileIdx = null;
@@ -1822,11 +1911,22 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
 
       const onPointerDown = (e: PointerEvent) => {
         if (isBoardOccludedRef.current) {
+          clearLongPressTimer();
           pointerDownOnCanvas = false;
           rightDownActive = false;
           return;
         }
+        if (e.pointerType === 'touch') {
+          activeTouchIds.add(e.pointerId);
+          if (activeTouchIds.size > 1) {
+            // Multi-touch pinch/pan cancels single-finger tap & long-press
+            clearLongPressTimer();
+            pointerDownOnCanvas = false;
+            return;
+          }
+        }
         if (e.button === 2) {
+          clearLongPressTimer();
           rightDownActive = true;
           rightDownX = e.clientX;
           rightDownY = e.clientY;
@@ -1836,8 +1936,38 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           return;
         }
         pointerDownOnCanvas = true;
+        activePrimaryPointerId = e.pointerId;
+        activePrimaryPointerType = e.pointerType || 'mouse';
+        longPressTriggered = false;
         downX = e.clientX;
         downY = e.clientY;
+
+        clearLongPressTimer();
+        if (e.pointerType === 'touch' && onPingTileRef.current) {
+          const startX = e.clientX;
+          const startY = e.clientY;
+          const pointerId = e.pointerId;
+          longPressTimerId = window.setTimeout(() => {
+            longPressTimerId = null;
+            if (
+              disposed ||
+              isBoardOccludedRef.current ||
+              !pointerDownOnCanvas ||
+              activePrimaryPointerId !== pointerId ||
+              activeTouchIds.size > 1 ||
+              !onPingTileRef.current
+            ) {
+              return;
+            }
+            const tIdx = raycastBoardTile(startX, startY);
+            if (tIdx !== null) {
+              longPressTriggered = true;
+              pointerDownOnCanvas = false;
+              triggerHaptic('medium');
+              onPingTileRef.current(tIdx, 'TARGET');
+            }
+          }, 460);
+        }
       };
 
       const resolveHitTileIndex = (obj: THREE.Object3D | null): number | null => {
@@ -1872,6 +2002,13 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       };
 
       const onPointerUp = (e: PointerEvent) => {
+        if (e.pointerType === 'touch') {
+          activeTouchIds.delete(e.pointerId);
+        }
+        if (e.pointerId === activePrimaryPointerId) {
+          clearLongPressTimer();
+          activePrimaryPointerId = null;
+        }
         if (e.button === 2) {
           if (rightDownActive) {
             const d = Math.hypot(e.clientX - rightDownX, e.clientY - rightDownY);
@@ -1882,16 +2019,22 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           return;
         }
         const wasDown = pointerDownOnCanvas;
+        const wasLongPress = longPressTriggered;
         pointerDownOnCanvas = false;
-        if (!wasDown || isBoardOccludedRef.current) return;
+        longPressTriggered = false;
+        if (!wasDown || wasLongPress || isBoardOccludedRef.current) return;
+        const tapDistLimit = (e.pointerType || activePrimaryPointerType) === 'touch' ? 14 : 6;
         const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
-        if (dist > 6 || e.button !== 0) return;
+        if (dist > tapDistLimit || (e.pointerType !== 'touch' && e.button !== 0)) return;
 
         const tIdx = raycastBoardTile(e.clientX, e.clientY);
         if (tIdx !== null) {
           if (e.altKey && onPingTileRef.current) {
             onPingTileRef.current(tIdx, 'TARGET');
             return;
+          }
+          if (e.pointerType === 'touch') {
+            triggerHaptic('light');
           }
           onSelectTileRef.current(tIdx);
         }
@@ -1921,11 +2064,18 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       let requestRender: (markBackdropDirty?: boolean) => void = () => {};
 
       const onPointerMove = (e: PointerEvent) => {
+        if (
+          longPressTimerId !== null &&
+          e.pointerId === activePrimaryPointerId &&
+          Math.hypot(e.clientX - downX, e.clientY - downY) > 10
+        ) {
+          clearLongPressTimer();
+        }
         if (rightDownActive) {
           const d = Math.hypot(e.clientX - rightDownX, e.clientY - rightDownY);
           if (d > maxRightDragDist) maxRightDragDist = d;
         }
-        if (isBoardOccludedRef.current || e.buttons !== 0) return;
+        if (isBoardOccludedRef.current || e.buttons !== 0 || e.pointerType === 'touch') return;
         const now = performance.now();
         if (now - lastMoveCheck < 50) return;
         lastMoveCheck = now;
@@ -1941,8 +2091,11 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       };
 
       const onPointerLeave = () => {
+        clearLongPressTimer();
         pointerDownOnCanvas = false;
         rightDownActive = false;
+        activePrimaryPointerId = null;
+        activeTouchIds.clear();
         maxRightDragDist = 0;
         if (hoveredTileIdx !== null) {
           hoveredTileIdx = null;
@@ -1951,9 +2104,15 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         }
       };
 
-      const onPointerCancel = () => {
+      const onPointerCancel = (e: PointerEvent) => {
+        activeTouchIds.delete(e.pointerId);
+        if (e.pointerId === activePrimaryPointerId) {
+          clearLongPressTimer();
+          activePrimaryPointerId = null;
+        }
         pointerDownOnCanvas = false;
         rightDownActive = false;
+        longPressTriggered = false;
         maxRightDragDist = 0;
       };
 
@@ -2496,7 +2655,6 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
 
           // Sync Full-Color Ownership 3D Building Suite on PROPERTY & RESORT tiles
           if (entry.buildingSuite && tileDef) {
-            const suite = entry.buildingSuite;
             const prevDisplayedLevel = entry.displayedLevel;
             const prevDisplayedOwnerId = entry.displayedOwnerId;
             const effectiveLevel =
@@ -2511,6 +2669,48 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
                 prevDisplayedOwnerId !== null &&
                 prevDisplayedOwnerId !== owner.id
             );
+            const ownerTheme: BuildingThemeId =
+              owner?.cosmetics?.buildingTheme ?? 'regional_default';
+            const ownerSignature = owner ? `${owner.color}|${ownerTheme}` : '';
+            const desiredArchStyle: RegionalArchitectureStyle =
+              isOwned && owner
+                ? (getBuildingThemeMeta(ownerTheme).architectureOverride ??
+                    entry.defaultArchitectureStyle)
+                : isFreshReset
+                  ? entry.defaultArchitectureStyle
+                  : entry.buildingSuite.architectureStyle;
+
+            if (
+              entry.buildingSuite.architectureStyle !== desiredArchStyle &&
+              (!buildingAnimator.isTileAnimating(entry.index) ||
+                isFreshReset ||
+                ownerChanged ||
+                !hasHydratedBoardBuildings)
+            ) {
+              const tf = getTileTransform(entry.index);
+              const nextSuite = createOwnershipBuildingSuite(
+                tf.width,
+                tf.depth,
+                TILE_SURFACE_Y,
+                nightPalette,
+                maxAniso,
+                desiredArchStyle
+              );
+              nextSuite.setQualityOptions({
+                shadowsEnabled: currentProfile.shadowsEnabled,
+                clearcoatEnabled: currentProfile.usePhysicalClearcoat,
+              });
+              nextSuite.levelBadgeMesh.rotation.y = -tf.rotationY + Math.PI / 4;
+              nextSuite.shieldGroup.rotation.y = -tf.rotationY + Math.PI / 4;
+              entry.group.add(nextSuite.root);
+              entry.buildingSuite.dispose();
+              entry.buildingSuite = nextSuite;
+              entry.lastOwnerSignature = '';
+              entry.lastBadgeSignature = '';
+              sceneShadowCastersMoved = true;
+            }
+
+            const suite = entry.buildingSuite;
 
             // Lazily allocate/update level badge texture BEFORE revealing upgraded suite
             const showBadge =
@@ -2535,9 +2735,9 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
             }
 
             if (!hasHydratedBoardBuildings || isFreshReset) {
-              if (isOwned && owner && owner.color !== entry.lastOwnerSignature) {
-                entry.lastOwnerSignature = owner.color;
-                suite.setOwnerTint(owner.color);
+              if (isOwned && owner && ownerSignature !== entry.lastOwnerSignature) {
+                entry.lastOwnerSignature = ownerSignature;
+                suite.setOwnerTint(owner.color, ownerTheme);
               }
               applyBuildingRestPose(suite, effectiveLevel, isShielded, tileDef.kind);
               entry.displayedLevel = effectiveLevel;
@@ -2563,7 +2763,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
                   );
                 }
               } else if (ownerChanged) {
-                entry.lastOwnerSignature = owner.color;
+                entry.lastOwnerSignature = ownerSignature;
                 buildingAnimator.playBuyoutSweep(
                   entry.index,
                   suite,
@@ -2572,13 +2772,21 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
                   tileDef.kind,
                   wx,
                   wz,
-                  owner.color
+                  owner.color,
+                  ownerTheme
                 );
               } else if (prevDisplayedLevel === -1 && effectiveLevel === 0) {
-                entry.lastOwnerSignature = owner.color;
-                buildingAnimator.playBuyLand(entry.index, suite, wx, wz, owner.color);
+                entry.lastOwnerSignature = ownerSignature;
+                buildingAnimator.playBuyLand(
+                  entry.index,
+                  suite,
+                  wx,
+                  wz,
+                  owner.color,
+                  ownerTheme
+                );
               } else if (effectiveLevel === 4 && prevDisplayedLevel < 4) {
-                entry.lastOwnerSignature = owner.color;
+                entry.lastOwnerSignature = ownerSignature;
                 buildingAnimator.playLandmarkReveal(
                   entry.index,
                   suite,
@@ -2586,14 +2794,15 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
                   wx,
                   wz,
                   owner.color,
-                  isShielded
+                  isShielded,
+                  ownerTheme
                 );
                 cameraDirector.triggerLandmarkHero(entry.index);
                 if (!isDocHiddenNow) {
                   soundEngine.playLandmarkReveal();
                 }
               } else if (effectiveLevel > prevDisplayedLevel && effectiveLevel >= 1) {
-                entry.lastOwnerSignature = owner.color;
+                entry.lastOwnerSignature = ownerSignature;
                 buildingAnimator.playHousesBuild(
                   entry.index,
                   suite,
@@ -2603,15 +2812,16 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
                   wz,
                   owner.color,
                   isShielded,
-                  tileDef.kind
+                  tileDef.kind,
+                  ownerTheme
                 );
               } else if (
                 effectiveLevel < prevDisplayedLevel &&
                 effectiveLevel >= 0
               ) {
                 // In-ownership downgrade (Earthquake ch-13)
-                entry.lastOwnerSignature = owner.color;
-                suite.setOwnerTint(owner.color);
+                entry.lastOwnerSignature = ownerSignature;
+                suite.setOwnerTint(owner.color, ownerTheme);
                 applyBuildingRestPose(suite, effectiveLevel, isShielded, tileDef.kind);
                 specialEvents.playEarthquakeCollapse(entry.index, suite, wx, wz);
                 cameraDirector.triggerSpecialEventFocus(entry.index, { shake: true });
@@ -2619,14 +2829,14 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
                   soundEngine.playEarthquakeImpact();
                 }
               } else {
-                entry.lastOwnerSignature = owner.color;
-                suite.setOwnerTint(owner.color);
+                entry.lastOwnerSignature = ownerSignature;
+                suite.setOwnerTint(owner.color, ownerTheme);
                 applyBuildingRestPose(suite, effectiveLevel, isShielded, tileDef.kind);
               }
             } else if (!buildingAnimator.isTileAnimating(entry.index)) {
-              if (isOwned && owner && owner.color !== entry.lastOwnerSignature) {
-                entry.lastOwnerSignature = owner.color;
-                suite.setOwnerTint(owner.color);
+              if (isOwned && owner && ownerSignature !== entry.lastOwnerSignature) {
+                entry.lastOwnerSignature = ownerSignature;
+                suite.setOwnerTint(owner.color, ownerTheme);
               }
               applyBuildingRestPose(suite, effectiveLevel, isShielded, tileDef.kind);
             }
@@ -2825,6 +3035,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           dynamicShadowCastersMoved = true;
           diceAnim.elapsed += gameplayAnimDt;
           const t = Math.min(1, diceAnim.elapsed / diceAnim.duration);
+          const pose = sampleDiceTrajectoryAt(diceAnim.trajectory, t);
 
           let playedCollisionSfx = false;
           while (
@@ -2837,12 +3048,20 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
                 1.0 - diceAnim.nextCollisionIdx * 0.2
               );
               soundEngine.playPhysicsDiceHit(impactIntensity);
+              diceEffects.triggerCollisionSparks(
+                (pose.pos1.x + pose.pos2.x) * 0.5,
+                Math.max(pose.pos1.y, pose.pos2.y),
+                (pose.pos1.z + pose.pos2.z) * 0.5,
+                impactIntensity,
+                currentProfile.tier,
+                reducedMotionRef.current,
+                diceAnim.diceSkin
+              );
               playedCollisionSfx = true;
             }
             diceAnim.nextCollisionIdx++;
           }
 
-          const pose = sampleDiceTrajectoryAt(diceAnim.trajectory, t);
           const [d1, d2] = diceMeshes;
           d1.position.copy(pose.pos1);
           d1.quaternion.copy(pose.quat1);
@@ -2850,6 +3069,15 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           d2.quaternion.copy(pose.quat2);
 
           if (t >= 1) {
+            diceEffects.triggerSettle(
+              pose.pos1,
+              pose.pos2,
+              diceAnim.isDoubles,
+              'NORMAL',
+              currentProfile.tier,
+              reducedMotionRef.current,
+              diceAnim.diceSkin
+            );
             const done = diceAnim.resolve;
             activeDiceAnimRef.current = null;
             done();
@@ -2900,10 +3128,15 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
               characterRigs.onHopStep(hopAnim.playerId, kin.phase, isCornerStep);
 
               if (u >= 1) {
+                const hopPlayer = currentPlayers.find(
+                  (p) => p.id === hopAnim.playerId
+                );
                 diceEffects.triggerStepDust(
                   hopAnim.toVec.x,
                   hopAnim.toVec.z,
-                  reducedMotionRef.current
+                  reducedMotionRef.current,
+                  hopPlayer?.cosmetics?.tokenTrail,
+                  qualityTierRef.current
                 );
                 hopAnim.onStep?.(hopAnim.stepIndex, targetTileIdx);
                 if (activeHopAnimRef.current !== hopAnim) break;
@@ -2979,7 +3212,14 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
             const isGain =
               primary.kind === 'BANK_TO_PLAYER' ||
               primary.kind === 'PLAYER_TO_PLAYER';
-            soundEngine.playCurrencyTransfer(currencyStyleRef.current, isGain);
+            const primaryPlayerId = primary.toPlayerId ?? primary.fromPlayerId;
+            const primaryPlayer =
+              primaryPlayerId !== null
+                ? currentPlayers.find((p) => p.id === primaryPlayerId)
+                : undefined;
+            const primaryVaultStyle =
+              primaryPlayer?.cosmetics?.vaultStyle ?? currencyStyleRef.current;
+            soundEngine.playCurrencyTransfer(primaryVaultStyle, isGain);
 
             for (const ev of transfers) {
               if (ev.fromPlayerId !== null) {
@@ -3461,6 +3701,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         renderer.domElement.removeEventListener('pointermove', onPointerMove);
         renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
         renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
+        clearLongPressTimer();
         renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
         renderer.domElement.removeEventListener(
           'webglcontextrestored',
@@ -3515,6 +3756,23 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
             }
           }
         });
+        for (const mats of diceSkinCacheRef.current.values()) {
+          for (const m of mats) {
+            if (!disposedMats.has(m)) {
+              disposedMats.add(m);
+              if (m.map && !disposedTexs.has(m.map)) {
+                disposedTexs.add(m.map);
+                m.map.dispose();
+              }
+              if (m.bumpMap && !disposedTexs.has(m.bumpMap)) {
+                disposedTexs.add(m.bumpMap);
+                m.bumpMap.dispose();
+              }
+              m.dispose();
+            }
+          }
+        }
+        diceSkinCacheRef.current.clear();
         for (const geo of sharedBoxGeoCache.values()) {
           geo.dispose();
         }
@@ -3542,7 +3800,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       <div className="relative h-full w-full overflow-hidden">
         <div
           ref={mountRef}
-          className="h-full w-full select-none"
+          className="h-full w-full select-none touch-none"
           aria-label="Bàn cờ Tỷ Phú Việt Nam 3D"
         />
 

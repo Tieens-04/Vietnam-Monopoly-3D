@@ -1175,4 +1175,69 @@ test.describe('Responsive Layouts, Accessibility, WebGL & Audio Fault Safety', (
 
     expect(errors).toEqual([]);
   });
+
+  test('Mobile Web & PWA readiness: manifest, icons, sw.js, 16px mobile inputs, and touch tap on 3D board', async ({
+    browser,
+    page,
+  }) => {
+    const errors = attachZeroErrorGuard(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+
+    // 1. Verify PWA manifest, icons, and service worker are reachable
+    const pwaAssets = await page.evaluate(async () => {
+      const manifestLink = document.querySelector('link[rel="manifest"]')?.getAttribute('href');
+      const manifestRes = manifestLink ? await fetch(manifestLink) : null;
+      const manifestJson = manifestRes && manifestRes.ok ? await manifestRes.json() : null;
+      const swRes = await fetch('/sw.js');
+      const icon192Res = await fetch('/icons/icon-192.png');
+      return {
+        manifestLink,
+        display: manifestJson?.display,
+        iconCount: Array.isArray(manifestJson?.icons) ? manifestJson.icons.length : 0,
+        swOk: swRes.ok,
+        icon192Ok: icon192Res.ok,
+      };
+    });
+    expect(pwaAssets.manifestLink).toBe('/manifest.webmanifest');
+    expect(pwaAssets.display).toBe('standalone');
+    expect(pwaAssets.iconCount).toBeGreaterThanOrEqual(3);
+    expect(pwaAssets.swOk).toBe(true);
+    expect(pwaAssets.icon192Ok).toBe(true);
+
+    // 2. Verify StartModal text inputs are >= 16px at 390x844 to prevent iOS Safari auto-zoom
+    const lobbyInputFontSize = await page
+      .locator('#player-name-0')
+      .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    expect(lobbyInputFontSize).toBeGreaterThanOrEqual(16);
+    expect(errors).toEqual([]);
+
+    // 3. Verify 3D canvas touch-action & genuine browser touch tap on a touch-enabled mobile context
+    const touchContext = await browser.newContext({
+      hasTouch: true,
+      viewport: { width: 390, height: 844 },
+    });
+    const touchPage = await touchContext.newPage();
+    const touchErrors = attachZeroErrorGuard(touchPage);
+    try {
+      await touchPage.goto('/?autostart=1&players=2&hotseat=1&quality=low');
+      await expect(touchPage.locator('body')).toHaveAttribute('data-state', 'playing');
+
+      const touchAction = await touchPage
+        .locator('canvas')
+        .first()
+        .evaluate((el) => getComputedStyle(el).touchAction);
+      expect(touchAction).toBe('none');
+
+      const tilePt = await getTileScreenPoint(touchPage, 1);
+      expect(tilePt).not.toBeNull();
+      await touchPage.touchscreen.tap(tilePt!.x, tilePt!.y);
+      await expect(touchPage.getByTestId('tile-inspector-card')).toBeVisible();
+      await touchPage.getByRole('button', { name: 'Đóng thông tin ô đất' }).click();
+
+      expect(touchErrors).toEqual([]);
+    } finally {
+      await touchContext.close();
+    }
+  });
 });

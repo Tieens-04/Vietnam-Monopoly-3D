@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getDiceSkinMeta, type DiceSkinId } from '../game/cosmetics';
 import { ColorGroup, TileDefinition, TileKind } from '../game/types';
 import { CityLandmarkMotif, getCityVisualProfile } from '../game/visualTheme';
 
@@ -1643,8 +1644,10 @@ export function createBoulevardRoadTexture(maxAnisotropy: number): THREE.CanvasT
  */
 export function createDiceFaceMaterials(
   faceValues: [number, number, number, number, number, number],
-  maxAnisotropy: number
+  maxAnisotropy: number,
+  skinId: DiceSkinId = 'classic'
 ): THREE.MeshPhysicalMaterial[] {
+  const skinMeta = getDiceSkinMeta(skinId);
   const pipCoords: Record<number, Array<[number, number]>> = {
     1: [[0.5, 0.5]],
     2: [
@@ -1689,7 +1692,6 @@ export function createDiceFaceMaterials(
     const ctx = canvas.getContext('2d')!;
     ctx.scale(scale, scale);
 
-    // Seamless rich hot-pink base (blends cleanly onto RoundedBoxGeometry bevels!)
     const faceGrad = ctx.createRadialGradient(
       size * 0.35,
       size * 0.3,
@@ -1698,19 +1700,24 @@ export function createDiceFaceMaterials(
       size / 2,
       size * 0.72
     );
-    faceGrad.addColorStop(0, '#FF5C97');
-    faceGrad.addColorStop(0.58, '#E91E63');
-    faceGrad.addColorStop(1, '#B8144D');
+    faceGrad.addColorStop(0, skinMeta.baseStops[0]);
+    faceGrad.addColorStop(0.58, skinMeta.baseStops[1]);
+    faceGrad.addColorStop(1, skinMeta.baseStops[2]);
     ctx.fillStyle = faceGrad;
     ctx.fillRect(0, 0, size, size);
 
-    // Subtle glossy inner cushion highlight
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+    ctx.strokeStyle =
+      skinId === 'ivory_royal'
+        ? 'rgba(180, 83, 9, 0.28)'
+        : skinId === 'neon_crystal'
+          ? 'rgba(103, 232, 249, 0.45)'
+          : skinId === 'obsidian_fire'
+            ? 'rgba(251, 146, 60, 0.34)'
+            : 'rgba(255, 255, 255, 0.34)';
     ctx.lineWidth = 5;
     roundRect(ctx, 22, 22, size - 44, size - 44, 54);
     ctx.stroke();
 
-    // Concave dimple bump canvas
     const bumpCanvas = document.createElement('canvas');
     bumpCanvas.width = targetSize;
     bumpCanvas.height = targetSize;
@@ -1725,13 +1732,16 @@ export function createDiceFaceMaterials(
       const cx = px * size;
       const cy = py * size;
 
-      // Ambient shadow ring inside dimple
-      ctx.fillStyle = 'rgba(112, 10, 58, 0.52)';
+      ctx.fillStyle =
+        skinId === 'classic'
+          ? 'rgba(112, 10, 58, 0.52)'
+          : skinId === 'ivory_royal'
+            ? 'rgba(120, 53, 15, 0.24)'
+            : 'rgba(2, 6, 23, 0.42)';
       ctx.beginPath();
       ctx.arc(cx, cy + 3, radius + 4, 0, Math.PI * 2);
       ctx.fill();
 
-      // Pearl-white 3D pip gradient
       const pipGrad = ctx.createRadialGradient(
         cx - radius * 0.25,
         cy - radius * 0.25,
@@ -1740,24 +1750,29 @@ export function createDiceFaceMaterials(
         cy,
         radius
       );
-      pipGrad.addColorStop(0, '#FFFFFF');
-      pipGrad.addColorStop(0.78, '#F8FAFC');
-      pipGrad.addColorStop(1, '#E2E8F0');
+      pipGrad.addColorStop(0, skinMeta.pipHighlightHex);
+      pipGrad.addColorStop(0.78, skinMeta.pipFillHex);
+      pipGrad.addColorStop(1, skinMeta.pipFillHex);
       ctx.fillStyle = pipGrad;
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       ctx.fill();
 
-      // Gold center ring on the Ace ("1") pip — classic luxury casino/Business Tour touch!
       if (val === 1) {
-        ctx.strokeStyle = '#FACC15';
+        ctx.strokeStyle =
+          skinId === 'classic'
+            ? '#FACC15'
+            : skinId === 'ivory_royal'
+              ? '#DC2626'
+              : skinId === 'gold_9999'
+                ? '#FDE68A'
+                : skinMeta.pipHighlightHex;
         ctx.lineWidth = 6;
         ctx.beginPath();
         ctx.arc(cx, cy, radius - 9, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // Spherical concave bump gradient
       const bg = bctx.createRadialGradient(cx, cy, 2, cx, cy, radius + 5);
       bg.addColorStop(0, '#282828');
       bg.addColorStop(0.75, '#585858');
@@ -1780,10 +1795,16 @@ export function createDiceFaceMaterials(
       map: tex,
       bumpMap: bumpTex,
       bumpScale: 0.022,
-      roughness: 0.18,
-      metalness: 0.04,
-      clearcoat: 0.94,
-      clearcoatRoughness: 0.09,
+      roughness: skinMeta.roughness,
+      metalness: skinMeta.metalness,
+      clearcoat: skinMeta.clearcoat,
+      clearcoatRoughness: skinMeta.clearcoatRoughness,
+      ...(skinMeta.pipEmissiveIntensity > 0
+        ? {
+            emissive: new THREE.Color(skinMeta.pipEmissiveHex),
+            emissiveIntensity: skinMeta.pipEmissiveIntensity,
+          }
+        : {}),
     });
   });
 }

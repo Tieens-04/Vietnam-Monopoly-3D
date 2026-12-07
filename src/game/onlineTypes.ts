@@ -1,3 +1,8 @@
+import type {
+  DiceSkinId,
+  MatchCoinRewardSummary,
+  PlayerCosmeticLoadout,
+} from './cosmetics';
 import {
   BotQuipEventKind,
   GameLogEntry,
@@ -87,6 +92,8 @@ export interface RoomParticipantSummary {
   isHost: boolean;
   ready: boolean;
   micEnabled: boolean;
+  accountUsername?: string | null;
+  cosmetics?: PlayerCosmeticLoadout;
 }
 
 export interface RoomChatMessage {
@@ -118,6 +125,8 @@ export interface LobbySeatInfo {
   isHost: boolean;
   ready?: boolean;
   teamId?: TeamId;
+  accountUsername?: string | null;
+  cosmetics?: PlayerCosmeticLoadout;
 }
 
 export interface OnlineMatchSnapshot {
@@ -146,6 +155,7 @@ export interface OnlineMatchSnapshot {
   debtReturnToPlayerIndex?: number | null;
   matchWinnerResult: MatchWinnerResult | null;
   postMatchAwards?: PostMatchAward[];
+  matchCoinRewards?: Record<string, MatchCoinRewardSummary>;
   logs: GameLogEntry[];
   landingCueText: string | null;
 }
@@ -205,17 +215,20 @@ export type ClientToServerMessage =
       matchMode?: MatchMode;
       tacticalDiceEnabled?: boolean;
       festivalEnabled?: boolean;
+      authToken?: string;
     }
   | {
       type: 'JOIN_ROOM';
       roomCode: string;
       playerName: string;
       tokenType?: TokenArchetype;
+      authToken?: string;
     }
   | {
       type: 'RECONNECT_ROOM';
       roomCode: string;
       sessionToken: string;
+      authToken?: string;
     }
   | { type: 'LEAVE_ROOM' }
   | {
@@ -280,6 +293,7 @@ export type ClientToServerMessage =
       intent: TilePingIntent;
     }
   | { type: 'RESET_SERIES_SCORE' }
+  | { type: 'SYNC_ACCOUNT_SESSION'; authToken: string | null }
   | { type: 'PING' };
 
 export type OnlineSoundEffect =
@@ -299,6 +313,7 @@ export type OnlineVisualEvent =
       playerId: number;
       die1: number;
       die2: number;
+      diceSkin?: DiceSkinId;
     }
   | {
       eventSeq: number;

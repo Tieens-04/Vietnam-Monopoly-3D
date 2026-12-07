@@ -695,7 +695,8 @@ export function createTreasurySystem(
       slotIdx: number,
       cashAmount: number,
       trayScale: number,
-      recoilY: number
+      recoilY: number,
+      slotStyle: CurrencyStyleId
     ) => {
       const anchor = getVaultWorldAnchor(slotIdx);
       _euler.set(0, anchor.rotY, 0);
@@ -704,7 +705,7 @@ export function createTreasurySystem(
       _scale.setScalar(trayScale);
       _trayMat.compose(_pos, _quat, _scale);
 
-      const decomposed = decomposeCashToVisualUnits(cashAmount, style);
+      const decomposed = decomposeCashToVisualUnits(cashAmount, slotStyle);
       decomposed.forEach((u, idx) => {
         _euler.set(0, u.rotY, 0);
         _quat.setFromEuler(_euler);
@@ -731,6 +732,7 @@ export function createTreasurySystem(
       }
       tray.root.visible = true;
       const isAct = slot === activePlayerIndex && !player.bankrupt;
+      const playerVaultStyle = player.cosmetics?.vaultStyle ?? style;
       if (player.bankrupt) {
         tray.accentBarMat.color.setHex(0x475569);
         tray.accentBarMat.emissive.setHex(0x1e293b);
@@ -741,18 +743,30 @@ export function createTreasurySystem(
         tray.accentBarMat.emissive.setHex(0xe11d48);
         tray.accentBarMat.emissiveIntensity = 0.78;
         tray.feltMat.color.setHex(0x2a1826);
-        appendTrayUnits(slot, player.cash, PLAYER_VAULT_SCALE, tray.recoilOffset);
+        appendTrayUnits(
+          slot,
+          player.cash,
+          PLAYER_VAULT_SCALE,
+          tray.recoilOffset,
+          playerVaultStyle
+        );
       } else {
         tray.accentBarMat.color.set(player.color);
         tray.accentBarMat.emissive.set(player.color);
         tray.accentBarMat.emissiveIntensity = isAct ? 0.72 : 0.28;
         tray.feltMat.color.setHex(0x17324d);
-        appendTrayUnits(slot, player.cash, PLAYER_VAULT_SCALE, tray.recoilOffset);
+        appendTrayUnits(
+          slot,
+          player.cash,
+          PLAYER_VAULT_SCALE,
+          tray.recoilOffset,
+          playerVaultStyle
+        );
       }
     }
 
     // Central Bank Reserve Vault inlaid inside the board courtyard
-    appendTrayUnits(-1, BANK_RESERVE_CASH, BANK_VAULT_SCALE, bankTray.recoilOffset);
+    appendTrayUnits(-1, BANK_RESERVE_CASH, BANK_VAULT_SCALE, bankTray.recoilOffset, style);
     staticDirty = true;
   };
 
@@ -795,7 +809,10 @@ export function createTreasurySystem(
     }
 
     const sig = `${style}|${activePlayerIndex}|${activeDebtSlot ?? 'none'}|${currentQualityTier}|${currentReducedMotion ? 1 : 0}|${players
-      .map((p) => `${p.id}:${Math.floor(p.cash)}:${p.bankrupt ? 1 : 0}:${p.color}`)
+      .map(
+        (p) =>
+          `${p.id}:${Math.floor(p.cash)}:${p.bankrupt ? 1 : 0}:${p.color}:${p.cosmetics?.vaultStyle ?? ''}`
+      )
       .join(',')}`;
     if (sig === lastVaultSignature) return;
     lastVaultSignature = sig;
@@ -883,6 +900,10 @@ export function createTreasurySystem(
 
       const isStartRibbon = ev.reason === 'start_salary';
       const isTaxSwirl = ev.reason === 'tax';
+      const primaryId = ev.toPlayerId ?? ev.fromPlayerId;
+      const primaryPlayer =
+        primaryId !== null ? players.find((p) => p.id === primaryId) : undefined;
+      const evStyle = primaryPlayer?.cosmetics?.vaultStyle ?? style;
 
       for (let i = 0; i < unitCount; i++) {
         if (activeFlights.length >= MAX_ACTIVE_FLIGHTS) {
@@ -890,16 +911,16 @@ export function createTreasurySystem(
         }
         let { category, hex, restitution } = chooseTransferPalette(
           ev.amount,
-          style,
+          evStyle,
           i
         );
         if (isStartRibbon) {
-          if (i % 3 === 0 && (style === 'bullion' || style === 'mixed')) {
+          if (i % 3 === 0 && (evStyle === 'bullion' || evStyle === 'mixed')) {
             category = 'bullion';
             hex = METALLIC_COLORS.BULLION_GOLD;
             restitution = 0.26;
           } else {
-            category = style === 'cash' ? 'bill' : 'coin';
+            category = evStyle === 'cash' ? 'bill' : 'coin';
             hex = '#FACC15';
             restitution = category === 'bill' ? 0.18 : 0.42;
           }

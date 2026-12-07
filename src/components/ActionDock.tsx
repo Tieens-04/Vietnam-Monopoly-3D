@@ -601,7 +601,7 @@ const ActionDockInner: React.FC<ActionDockProps> = ({
                       e.currentTarget.blur();
                       onRollDice();
                     }}
-                    className="bt-btn-pink px-4 sm:px-5 py-2.5 rounded-full disabled:opacity-45 font-black text-xs sm:text-sm uppercase tracking-wide flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                    className="bt-btn-pink min-h-[44px] sm:min-h-0 px-4 sm:px-5 py-2.5 rounded-full disabled:opacity-45 font-black text-xs sm:text-sm uppercase tracking-wide flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
                   >
                     <Dices className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>Đổ Săn Đôi</span>
@@ -697,7 +697,7 @@ const ActionDockInner: React.FC<ActionDockProps> = ({
                       e.currentTarget.blur();
                       onRollDice();
                     }}
-                    className="pointer-events-auto bt-btn-pink px-6 sm:px-7 py-2.5 sm:py-3 rounded-full disabled:opacity-45 font-black text-sm sm:text-base uppercase tracking-wide flex items-center gap-2 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                    className="pointer-events-auto bt-btn-pink min-h-[44px] sm:min-h-0 px-6 sm:px-7 py-2.5 sm:py-3 rounded-full disabled:opacity-45 font-black text-sm sm:text-base uppercase tracking-wide flex items-center gap-2 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
                   >
                     <Dices className="h-5 w-5 shrink-0 stroke-[2.3]" aria-hidden="true" />
                     <span>Đổ Xúc Xắc</span>
@@ -743,7 +743,7 @@ const ActionDockInner: React.FC<ActionDockProps> = ({
                     e.currentTarget.blur();
                     onConfirmRollMove?.();
                   }}
-                  className="bt-btn-green px-4 sm:px-5 py-2.5 rounded-full disabled:opacity-45 font-black text-xs sm:text-sm uppercase tracking-wide flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                  className="bt-btn-green min-h-[44px] sm:min-h-0 px-4 sm:px-5 py-2.5 rounded-full disabled:opacity-45 font-black text-xs sm:text-sm uppercase tracking-wide flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
                 >
                   <Check className="h-4 w-4 shrink-0 stroke-[2.5]" aria-hidden="true" />
                   <span>Giữ &amp; Đi ({resolvedDiceSum} bước)</span>

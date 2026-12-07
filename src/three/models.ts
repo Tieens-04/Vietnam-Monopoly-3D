@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CHARACTER_PERSONAS } from '../game/avatarLogic';
+import {
+  getBuildingThemeMeta,
+  getTokenFinishMeta,
+  type BuildingThemeId,
+  type TokenFinishId,
+} from '../game/cosmetics';
 import { formatCountdownClock } from '../game/rules';
 import { RegionalArchitectureStyle } from '../game/visualTheme';
 import {
@@ -57,6 +63,7 @@ export interface ProtrudingPriceTabRefs {
 
 export interface OwnershipBuildingSuiteRefs {
   root: THREE.Group;
+  architectureStyle: RegionalArchitectureStyle;
   buildBaseY: number;
   innerZ: number;
   padMesh: THREE.Mesh;
@@ -69,11 +76,12 @@ export interface OwnershipBuildingSuiteRefs {
   shieldGroup: THREE.Group;
   levelBadgeMesh: THREE.Mesh;
   levelBadgeMat: THREE.MeshBasicMaterial;
-  setOwnerTint: (ownerHex: string) => void;
+  setOwnerTint: (ownerHex: string, buildingTheme?: BuildingThemeId) => void;
   setQualityOptions: (opts: {
     shadowsEnabled: boolean;
     clearcoatEnabled: boolean;
   }) => void;
+  dispose: () => void;
 }
 
 export interface CornerDioramaAnimRefs {
@@ -537,24 +545,36 @@ export function createProtrudingPriceTab(
 export function createPlayerTokenMesh(
   tokenType: 'car' | 'yacht' | 'jet' | 'crown',
   colorHex: string,
-  palette?: NightLightingPalette
+  palette?: NightLightingPalette,
+  tokenFinish: TokenFinishId = 'classic'
 ): THREE.Group {
   const group = new THREE.Group();
 
+  const finishMeta = getTokenFinishMeta(tokenFinish);
   const suitColor = new THREE.Color(colorHex);
-  const darkSuitColor = suitColor.clone().multiplyScalar(0.74);
+  const styledSuitColor =
+    finishMeta.suitTintMix > 0
+      ? suitColor
+          .clone()
+          .lerp(new THREE.Color(finishMeta.suitTintHex), finishMeta.suitTintMix)
+      : suitColor.clone();
+  const darkSuitColor = styledSuitColor.clone().multiplyScalar(0.74);
 
   const suitMat = new THREE.MeshPhysicalMaterial({
-    color: suitColor,
-    roughness: 0.38,
-    metalness: 0.14,
-    clearcoat: 0.65,
-    clearcoatRoughness: 0.18,
+    color: styledSuitColor,
+    roughness: finishMeta.roughness,
+    metalness: finishMeta.metalness,
+    clearcoat: finishMeta.clearcoat,
+    clearcoatRoughness: Math.max(0.06, finishMeta.roughness * 0.45),
+    emissive: finishMeta.ownerEmissiveIntensity > 0 ? suitColor : 0x000000,
+    emissiveIntensity: finishMeta.ownerEmissiveIntensity,
   });
   const suitDarkMat = new THREE.MeshStandardMaterial({
     color: darkSuitColor,
-    roughness: 0.55,
-    metalness: 0.14,
+    roughness: Math.min(0.8, finishMeta.roughness + 0.14),
+    metalness: finishMeta.metalness,
+    emissive: finishMeta.ownerEmissiveIntensity > 0 ? suitColor : 0x000000,
+    emissiveIntensity: finishMeta.ownerEmissiveIntensity * 0.65,
   });
   const whiteMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
@@ -1455,24 +1475,68 @@ export function createOwnershipBuildingSuite(
   const _tmpBase = new THREE.Color();
   const _tmpFacade = new THREE.Color();
   const _tmpRoof = new THREE.Color();
-  const _white = new THREE.Color(0xffffff);
+  const _tmpTint = new THREE.Color();
+  let clearcoatEnabled = true;
+  let currentTheme: BuildingThemeId = 'regional_default';
 
-  const setOwnerTint = (ownerHex: string) => {
+  const setOwnerTint = (
+    ownerHex: string,
+    buildingTheme: BuildingThemeId = 'regional_default'
+  ) => {
+    currentTheme = buildingTheme;
+    const meta = getBuildingThemeMeta(buildingTheme);
+
     _tmpBase.set(ownerHex);
-    _tmpFacade.copy(_tmpBase).lerp(_white, 0.16);
-    _tmpRoof.copy(_tmpBase).multiplyScalar(0.8);
 
     padMat.color.copy(_tmpBase);
+    if (meta.padEmissiveOwnerIntensity > 0) {
+      padMat.emissive.copy(_tmpBase);
+      padMat.emissiveIntensity = meta.padEmissiveOwnerIntensity;
+    } else {
+      padMat.emissiveIntensity = 0;
+    }
+
+    _tmpFacade.copy(_tmpBase).lerp(_tmpTint.setHex(meta.facadeTintHex), meta.facadeTintMix);
     facadeMat.color.copy(_tmpFacade);
+    facadeMat.roughness = meta.facadeRoughness;
+    facadeMat.metalness = meta.facadeMetalness;
+    const nextFacadeCoat = clearcoatEnabled ? meta.facadeClearcoat : 0;
+    if ((facadeMat.clearcoat > 0) !== (nextFacadeCoat > 0)) {
+      facadeMat.needsUpdate = true;
+    }
+    facadeMat.clearcoat = nextFacadeCoat;
+    if (meta.facadeEmissiveOwnerIntensity > 0) {
+      facadeMat.emissive.copy(_tmpBase);
+      facadeMat.emissiveIntensity = meta.facadeEmissiveOwnerIntensity;
+    } else {
+      facadeMat.emissiveIntensity = 0;
+    }
+
+    _tmpRoof.copy(_tmpBase).lerp(_tmpTint.setHex(meta.roofTintHex), meta.roofTintMix);
     roofMat.color.copy(_tmpRoof);
+    roofMat.roughness = meta.roofRoughness;
+    roofMat.metalness = meta.roofMetalness;
+    const nextRoofCoat = clearcoatEnabled ? meta.roofClearcoat : 0;
+    if ((roofMat.clearcoat > 0) !== (nextRoofCoat > 0)) {
+      roofMat.needsUpdate = true;
+    }
+    roofMat.clearcoat = nextRoofCoat;
+    if (meta.roofEmissiveOwnerIntensity > 0) {
+      roofMat.emissive.copy(_tmpBase);
+      roofMat.emissiveIntensity = meta.roofEmissiveOwnerIntensity;
+    } else {
+      roofMat.emissiveIntensity = 0;
+    }
   };
 
   const setQualityOptions = (opts: {
     shadowsEnabled: boolean;
     clearcoatEnabled: boolean;
   }) => {
-    const nextFacadeClearcoat = opts.clearcoatEnabled ? 0.48 : 0;
-    const nextRoofClearcoat = opts.clearcoatEnabled ? 0.52 : 0;
+    clearcoatEnabled = opts.clearcoatEnabled;
+    const meta = getBuildingThemeMeta(currentTheme);
+    const nextFacadeClearcoat = opts.clearcoatEnabled ? meta.facadeClearcoat : 0;
+    const nextRoofClearcoat = opts.clearcoatEnabled ? meta.roofClearcoat : 0;
     if ((facadeMat.clearcoat > 0) !== (nextFacadeClearcoat > 0)) {
       facadeMat.needsUpdate = true;
     }
@@ -1494,8 +1558,28 @@ export function createOwnershipBuildingSuite(
     });
   };
 
+  const dispose = (): void => {
+    root.removeFromParent();
+    root.traverse((obj) => {
+      if (
+        obj instanceof THREE.Mesh &&
+        obj.geometry &&
+        !obj.geometry.userData?.sharedStatic
+      ) {
+        obj.geometry.dispose();
+      }
+    });
+    levelBadgeMat.map?.dispose();
+    levelBadgeMat.map = null;
+    padMat.dispose();
+    facadeMat.dispose();
+    roofMat.dispose();
+    levelBadgeMat.dispose();
+  };
+
   return {
     root,
+    architectureStyle,
     buildBaseY,
     innerZ,
     padMesh,
@@ -1510,6 +1594,7 @@ export function createOwnershipBuildingSuite(
     levelBadgeMat,
     setOwnerTint,
     setQualityOptions,
+    dispose,
   };
 }
 

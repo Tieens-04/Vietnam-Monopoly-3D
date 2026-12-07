@@ -11,3 +11,5 @@ playwright-report/
 !.env.example
 .aistudio/
 .playwright-cli/
+graphify-out/
+.data/

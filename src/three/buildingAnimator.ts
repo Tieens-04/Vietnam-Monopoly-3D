@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { COLOR_GROUP_META } from '../game/boardData';
+import type { BuildingThemeId } from '../game/cosmetics';
 import { areTeammates, ownsFullColorGroup } from '../game/rules';
 import {
   ColorGroup,
@@ -108,7 +109,8 @@ export interface BuildingAnimator {
     suite: OwnershipBuildingSuiteRefs,
     worldX: number,
     worldZ: number,
-    ownerHex: string
+    ownerHex: string,
+    buildingTheme?: BuildingThemeId
   ) => void;
   playHousesBuild: (
     tileIndex: number,
@@ -119,7 +121,8 @@ export interface BuildingAnimator {
     worldZ: number,
     ownerHex: string,
     isShielded?: boolean,
-    tileKind?: TileKind
+    tileKind?: TileKind,
+    buildingTheme?: BuildingThemeId
   ) => void;
   playLandmarkReveal: (
     tileIndex: number,
@@ -128,7 +131,8 @@ export interface BuildingAnimator {
     worldX: number,
     worldZ: number,
     ownerHex: string,
-    isShielded?: boolean
+    isShielded?: boolean,
+    buildingTheme?: BuildingThemeId
   ) => void;
   playBuyoutSweep: (
     tileIndex: number,
@@ -138,7 +142,8 @@ export interface BuildingAnimator {
     tileKind: TileKind,
     worldX: number,
     worldZ: number,
-    newOwnerHex: string
+    newOwnerHex: string,
+    buildingTheme?: BuildingThemeId
   ) => void;
   playSellDismantle: (
     tileIndex: number,
@@ -485,11 +490,12 @@ export function createBuildingAnimator(
     suite: OwnershipBuildingSuiteRefs,
     worldX: number,
     worldZ: number,
-    ownerHex: string
+    ownerHex: string,
+    buildingTheme?: BuildingThemeId
   ): void => {
     const reduced = getReducedMotion();
     const tier = getQualityTier();
-    suite.setOwnerTint(ownerHex);
+    suite.setOwnerTint(ownerHex, buildingTheme);
     applyBuildingRestPose(suite, 0, false, TileKind.PROPERTY);
 
     if (reduced) {
@@ -544,14 +550,15 @@ export function createBuildingAnimator(
     worldZ: number,
     ownerHex: string,
     isShielded = false,
-    tileKind: TileKind = TileKind.PROPERTY
+    tileKind: TileKind = TileKind.PROPERTY,
+    buildingTheme?: BuildingThemeId
   ): void => {
     const reduced = getReducedMotion();
     const tier = getQualityTier();
     const cappedNext = Math.min(3, Math.max(1, nextLevel));
     const startIdx = Math.max(0, prevLevel);
 
-    suite.setOwnerTint(ownerHex);
+    suite.setOwnerTint(ownerHex, buildingTheme);
     applyBuildingRestPose(suite, cappedNext, isShielded, tileKind);
 
     if (reduced) {
@@ -625,11 +632,12 @@ export function createBuildingAnimator(
     worldX: number,
     worldZ: number,
     ownerHex: string,
-    isShielded = false
+    isShielded = false,
+    buildingTheme?: BuildingThemeId
   ): void => {
     const reduced = getReducedMotion();
     const tier = getQualityTier();
-    suite.setOwnerTint(ownerHex);
+    suite.setOwnerTint(ownerHex, buildingTheme);
     applyBuildingRestPose(suite, 4, isShielded, TileKind.PROPERTY);
 
     if (reduced) {
@@ -709,11 +717,12 @@ export function createBuildingAnimator(
     tileKind: TileKind,
     worldX: number,
     worldZ: number,
-    newOwnerHex: string
+    newOwnerHex: string,
+    buildingTheme?: BuildingThemeId
   ): void => {
     const reduced = getReducedMotion();
     const tier = getQualityTier();
-    suite.setOwnerTint(newOwnerHex);
+    suite.setOwnerTint(newOwnerHex, buildingTheme);
     applyBuildingRestPose(suite, currentLevel, isShielded, tileKind);
 
     if (reduced) {

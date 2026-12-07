@@ -1,4 +1,10 @@
 import * as THREE from 'three';
+import {
+  getDiceSkinMeta,
+  getTokenTrailMeta,
+  type DiceSkinId,
+  type TokenTrailId,
+} from '../game/cosmetics';
 import { GraphicsQualityTier, TacticalDiceChoice } from '../game/types';
 import { AnimationDirector, createManagedGsapTimeline } from './animationDirector';
 
@@ -15,7 +21,8 @@ export interface DiceEffectsSystem {
     z: number,
     intensity: number,
     qualityTier: GraphicsQualityTier,
-    reducedMotion: boolean
+    reducedMotion: boolean,
+    diceSkin?: DiceSkinId
   ) => void;
   triggerSettle: (
     pos1: THREE.Vector3,
@@ -23,9 +30,16 @@ export interface DiceEffectsSystem {
     isDoubles: boolean,
     choice: TacticalDiceChoice,
     qualityTier: GraphicsQualityTier,
-    reducedMotion: boolean
+    reducedMotion: boolean,
+    diceSkin?: DiceSkinId
   ) => void;
-  triggerStepDust: (x: number, z: number, reducedMotion: boolean) => void;
+  triggerStepDust: (
+    x: number,
+    z: number,
+    reducedMotion: boolean,
+    tokenTrail?: TokenTrailId,
+    qualityTier?: GraphicsQualityTier
+  ) => void;
   cancelAll: () => void;
   dispose: () => void;
 }
@@ -209,12 +223,15 @@ export function createDiceEffectsSystem(
     z: number,
     intensity: number,
     qualityTier: GraphicsQualityTier,
-    reducedMotion: boolean
+    reducedMotion: boolean,
+    diceSkin?: DiceSkinId
   ): void => {
     if (reducedMotion || qualityTier === 'low' || intensity <= 0.55) {
       return;
     }
-    launchSparks('dice:sparks', x, y, z, qualityTier === 'high' ? 6 : 4, 0xfef08a, 0.24);
+    const sparkColor =
+      diceSkin && diceSkin !== 'classic' ? getDiceSkinMeta(diceSkin).sparkHex : 0xfef08a;
+    launchSparks('dice:sparks', x, y, z, qualityTier === 'high' ? 6 : 4, sparkColor, 0.24);
   };
 
   const triggerSettle = (
@@ -223,9 +240,12 @@ export function createDiceEffectsSystem(
     isDoubles: boolean,
     choice: TacticalDiceChoice,
     qualityTier: GraphicsQualityTier,
-    reducedMotion: boolean
+    reducedMotion: boolean,
+    diceSkin?: DiceSkinId
   ): void => {
-    const ringHex = choice === 'NORMAL' ? 0xf8fafc : resolveTacticalHex(choice);
+    const skinRingHex =
+      diceSkin && diceSkin !== 'classic' ? getDiceSkinMeta(diceSkin).ringHex : 0xf8fafc;
+    const ringHex = choice === 'NORMAL' ? skinRingHex : resolveTacticalHex(choice);
     const animateRingPair = (
       id: string,
       ringObj: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial },
@@ -276,7 +296,9 @@ export function createDiceEffectsSystem(
       const mid = new THREE.Vector3()
         .addVectors(pos1, pos2)
         .multiplyScalar(0.5);
-      animateRingPair('dice:doublesWave', doublesWave, mid, 0xfacc15, 2.75, 0.52);
+      const doublesColor =
+        diceSkin && diceSkin !== 'classic' ? getDiceSkinMeta(diceSkin).sparkHex : 0xfacc15;
+      animateRingPair('dice:doublesWave', doublesWave, mid, doublesColor, 2.75, 0.52);
       if (!reducedMotion && qualityTier !== 'low') {
         launchSparks(
           'dice:doublesSparks',
@@ -284,7 +306,7 @@ export function createDiceEffectsSystem(
           RING_SURFACE_Y + 0.15,
           mid.z,
           qualityTier === 'high' ? 12 : 7,
-          0xfacc15,
+          doublesColor,
           0.42
         );
       }
@@ -294,18 +316,22 @@ export function createDiceEffectsSystem(
   const triggerStepDust = (
     x: number,
     z: number,
-    reducedMotion: boolean
+    reducedMotion: boolean,
+    tokenTrail?: TokenTrailId,
+    qualityTier?: GraphicsQualityTier
   ): void => {
     if (reducedMotion) return;
+    const trailMeta = getTokenTrailMeta(tokenTrail);
     dustCursor = (dustCursor + 1) % 2;
     const target = dustCursor === 0 ? dustRing1 : dustRing2;
     const id = `dice:stepDust:${dustCursor}`;
     target.mesh.position.set(x, TILE_DUST_Y, z);
     target.mesh.scale.setScalar(0.45);
-    target.mat.opacity = 0.48;
+    target.mat.color.setHex(trailMeta.ringHex);
+    target.mat.opacity = trailMeta.ringOpacity;
     target.mesh.visible = true;
 
-    const s = { scale: 0.45, opacity: 0.48 };
+    const s = { scale: 0.45, opacity: trailMeta.ringOpacity };
     director.register(
       createManagedGsapTimeline({
         id,
@@ -313,9 +339,9 @@ export function createDiceEffectsSystem(
         blocksIdleSleep: true,
         build: (tl) => {
           tl.to(s, {
-            scale: 1.35,
+            scale: trailMeta.ringMaxScale,
             opacity: 0,
-            duration: 0.22,
+            duration: 0.24,
             ease: 'power2.out',
             onUpdate: () => {
               target.mesh.scale.setScalar(s.scale);
@@ -332,6 +358,18 @@ export function createDiceEffectsSystem(
       }),
       'fastForward'
     );
+
+    if (trailMeta.emitSparks && qualityTier !== 'low') {
+      launchSparks(
+        'dice:hopTrail',
+        x,
+        TILE_DUST_Y + 0.06,
+        z,
+        5,
+        trailMeta.sparkHex,
+        0.28
+      );
+    }
   };
 
   const hideAllMeshes = () => {
