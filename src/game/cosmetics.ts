@@ -38,6 +38,33 @@ export type BuildingThemeId =
   | 'marble_gold'
   | 'cyber_neon';
 
+export type BuildingVisualStyle =
+  | RegionalArchitectureStyle
+  | 'crystal_glass'
+  | 'marble_gold'
+  | 'cyber_neon';
+
+export function resolveBuildingVisualStyle(
+  theme: BuildingThemeId,
+  regionalDefault: RegionalArchitectureStyle
+): BuildingVisualStyle {
+  switch (theme) {
+    case 'indochine_heritage':
+      return 'heritage';
+    case 'coastal_resort':
+      return 'coastal';
+    case 'metropolis_glass':
+      return 'crystal_glass';
+    case 'marble_gold':
+      return 'marble_gold';
+    case 'cyber_neon':
+      return 'cyber_neon';
+    case 'regional_default':
+    default:
+      return regionalDefault;
+  }
+}
+
 export type TokenFinishId =
   | 'classic'
   | 'chrome_mirror'
