@@ -322,6 +322,7 @@ export function createInitialPlayers(
       teamId: matchMode === 'TEAMS_2V2' ? (c.teamId ?? ((idx % 2) as TeamId)) : undefined,
       evenOddCharges: DEFAULT_EVEN_ODD_CHARGES,
       rerollCharges: DEFAULT_REROLL_CHARGES,
+      ...(c.cosmetics ? { cosmetics: { ...c.cosmetics } } : {}),
     }));
 }
 
