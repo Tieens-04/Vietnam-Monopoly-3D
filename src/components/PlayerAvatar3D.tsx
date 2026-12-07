@@ -8,6 +8,14 @@ import {
   computeAvatarPoseTargets,
 } from '../game/avatarLogic';
 import {
+  getAvatarBackdropMeta,
+  getAvatarSuitMeta,
+  type AvatarAccessoryId,
+  type AvatarBackdropId,
+  type AvatarSuitId,
+  type PlayerCosmeticLoadout,
+} from '../game/cosmetics';
+import {
   detectBrowserGpu,
   resolveGraphicsProfile,
 } from '../game/graphicsQuality';
@@ -24,6 +32,9 @@ export interface PlayerAvatar3DProps {
   isBot?: boolean;
   isActive?: boolean;
   showBotStamp?: boolean;
+  cosmetics?: Partial<
+    Pick<PlayerCosmeticLoadout, 'avatarSuit' | 'avatarAccessory' | 'avatarBackdrop'>
+  > | null;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   className?: string;
   ariaLabel?: string;
@@ -41,6 +52,15 @@ interface CharacterRigRefs {
   mouthArc: THREE.Mesh;
   propPivot: THREE.Group | null;
   jailBarsGroup: THREE.Group;
+  suitMat: THREE.MeshPhysicalMaterial;
+  lapelMat: THREE.MeshPhysicalMaterial;
+  accentMat: THREE.MeshPhysicalMaterial;
+  defaultSuitHex: number;
+  defaultLapelHex: number;
+  defaultAccentHex: number;
+  defaultHeadwearGroup: THREE.Group | null;
+  defaultEyewearGroup: THREE.Group | null;
+  accessoryGroups: Record<Exclude<AvatarAccessoryId, 'none'>, THREE.Group>;
   hemiLight: THREE.HemisphereLight;
   keyLight: THREE.DirectionalLight;
   rimLight: THREE.DirectionalLight;
@@ -61,6 +81,8 @@ interface AvatarSubscriber {
     phaseSeed: number;
     facingSign: -1 | 0 | 1;
     isActive: boolean;
+    suitId: AvatarSuitId;
+    accessoryId: AvatarAccessoryId;
     pointerX: number;
     pointerY: number;
   };
@@ -83,8 +105,43 @@ function applyPoseStateToRig(
   pose: AvatarSubscriber['currentPose'],
   blinkAmount: number,
   mood: AvatarMood,
-  isActive: boolean
+  isActive: boolean,
+  suitId: AvatarSuitId = 'classic',
+  accessoryId: AvatarAccessoryId = 'none'
 ): void {
+  const suitMeta = getAvatarSuitMeta(suitId);
+  rig.suitMat.color.setHex(suitMeta.suitHex ?? rig.defaultSuitHex);
+  rig.lapelMat.color.setHex(suitMeta.lapelHex ?? rig.defaultLapelHex);
+  rig.lapelMat.emissive.setHex(suitMeta.lapelEmissiveHex);
+  rig.lapelMat.emissiveIntensity = suitMeta.lapelEmissiveIntensity;
+  rig.accentMat.color.setHex(suitMeta.accentHex ?? rig.defaultAccentHex);
+
+  const accKeys = Object.keys(rig.accessoryGroups) as Array<
+    Exclude<AvatarAccessoryId, 'none'>
+  >;
+  for (const key of accKeys) {
+    const accGroup = rig.accessoryGroups[key];
+    if (key === accessoryId) {
+      if (accGroup.parent !== rig.headGroup) {
+        rig.headGroup.add(accGroup);
+      }
+      accGroup.visible = true;
+    } else {
+      if (accGroup.parent) {
+        accGroup.removeFromParent();
+      }
+      accGroup.visible = false;
+    }
+  }
+  if (rig.defaultHeadwearGroup) {
+    rig.defaultHeadwearGroup.visible =
+      accessoryId !== 'fedora_hat' && accessoryId !== 'gold_crown';
+  }
+  if (rig.defaultEyewearGroup) {
+    rig.defaultEyewearGroup.visible =
+      accessoryId !== 'aviator_shades' && accessoryId !== 'royal_monocle';
+  }
+
   rig.torsoGroup.position.y = -0.62 + pose.torsoBobY;
   rig.torsoGroup.rotation.y = pose.torsoYaw;
   rig.torsoGroup.rotation.z = pose.shoulderTiltZ;
@@ -340,7 +397,7 @@ class SharedAvatarRenderEngine {
     }
 
     const st = sub.getState();
-    const snapKey = `${sub.archetype}|${st.mood}|${st.isActive ? 1 : 0}|${st.facingSign}|${this.qualityTier}|${this.renderPixelSize}`;
+    const snapKey = `${sub.archetype}|${st.mood}|${st.isActive ? 1 : 0}|${st.facingSign}|${st.suitId}|${st.accessoryId}|${this.qualityTier}|${this.renderPixelSize}`;
     let snapCanvas = this.snapshotCache.get(snapKey);
 
     if (!snapCanvas) {
@@ -353,7 +410,15 @@ class SharedAvatarRenderEngine {
         pointerX: 0,
         pointerY: 0,
       });
-      applyPoseStateToRig(rig, target, 0, st.mood, st.isActive);
+      applyPoseStateToRig(
+        rig,
+        target,
+        0,
+        st.mood,
+        st.isActive,
+        st.suitId,
+        st.accessoryId
+      );
 
       renderer.clear();
       renderer.render(rig.scene, rig.camera);
@@ -576,7 +641,15 @@ class SharedAvatarRenderEngine {
       );
 
       const rig = this.getOrCreateRig(sub.archetype);
-      applyPoseStateToRig(rig, cur, target.blinkAmount, st.mood, st.isActive);
+      applyPoseStateToRig(
+        rig,
+        cur,
+        target.blinkAmount,
+        st.mood,
+        st.isActive,
+        st.suitId,
+        st.accessoryId
+      );
 
       renderer.clear();
       renderer.render(rig.scene, rig.camera);
@@ -1087,6 +1160,8 @@ export function buildStylizedCharacterRig(
 
   // 3. ARCHETYPE-SPECIFIC HAIRSTYLES, EYEWEAR & BUSINESS TOUR SIGNATURE PROPS
   let propPivot: THREE.Group | null = null;
+  let defaultHeadwearGroup: THREE.Group | null = null;
+  let defaultEyewearGroup: THREE.Group | null = null;
 
   if (archetype === 'car') {
     // CEO Minh Khôi: Sculpted Swept-Back Executive Pompadour + Wireless Earpiece
@@ -1183,6 +1258,7 @@ export function buildStylizedCharacterRig(
     headGroup.add(bangs);
 
     // Sleek Champagne-Blue Executive Glasses Frames
+    defaultEyewearGroup = new THREE.Group();
     const frameMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: 0x38bdf8,
@@ -1195,7 +1271,7 @@ export function buildStylizedCharacterRig(
       const rim = new THREE.Mesh(rimGeo, frameMat);
       rim.position.set(side * 0.112, 0.044, 0.302);
       rim.rotation.y = side * 0.11;
-      headGroup.add(rim);
+      defaultEyewearGroup.add(rim);
     }
     const bridge = new THREE.Mesh(
       trackGeo(new THREE.CylinderGeometry(0.0075, 0.0075, 0.072, 8)),
@@ -1203,7 +1279,8 @@ export function buildStylizedCharacterRig(
     );
     bridge.rotation.z = Math.PI / 2;
     bridge.position.set(0, 0.055, 0.306);
-    headGroup.add(bridge);
+    defaultEyewearGroup.add(bridge);
+    headGroup.add(defaultEyewearGroup);
 
     // Articulated Executive Smartphone Gesture
     propPivot = new THREE.Group();
@@ -1253,6 +1330,7 @@ export function buildStylizedCharacterRig(
     headGroup.add(partSweep);
 
     // Iconic Gold-Rimmed Reflective Aviator Sunglasses
+    defaultEyewearGroup = new THREE.Group();
     const aviatorLensMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: 0x0f172a,
@@ -1267,13 +1345,13 @@ export function buildStylizedCharacterRig(
       lens.position.set(side * 0.114, 0.045, 0.298);
       lens.scale.set(1.08, 0.9, 1);
       lens.rotation.y = side * 0.12;
-      headGroup.add(lens);
+      defaultEyewearGroup.add(lens);
 
       const rim = new THREE.Mesh(aviatorRimGeo, goldMat);
       rim.position.copy(lens.position);
       rim.scale.copy(lens.scale);
       rim.rotation.copy(lens.rotation);
-      headGroup.add(rim);
+      defaultEyewearGroup.add(rim);
     }
     const browBar = new THREE.Mesh(
       trackGeo(new THREE.CylinderGeometry(0.009, 0.009, 0.22, 8)),
@@ -1281,7 +1359,8 @@ export function buildStylizedCharacterRig(
     );
     browBar.rotation.z = Math.PI / 2;
     browBar.position.set(0, 0.105, 0.304);
-    headGroup.add(browBar);
+    defaultEyewearGroup.add(browBar);
+    headGroup.add(defaultEyewearGroup);
   } else {
     // Phu Nhân Ngọc Diệp: Cascading Shoulder-Length Royal Chestnut Waves + Bright 24K Gold & Emerald Crown + Pearl Drop Earrings
     const crownGoldMat = trackMat(
@@ -1365,12 +1444,12 @@ export function buildStylizedCharacterRig(
       shoulderCurl.scale.set(1.12, 0.85, 0.95);
       headGroup.add(shoulderCurl);
 
-      // Luminous Pearl & Gold Drop Earrings
+      // Luminous Pearl Drop Earrings (shared pearlMat batches cleanly into headGroup)
       const stud = new THREE.Mesh(pearlStudGeo, pearlMat);
       stud.position.set(side * 0.288, -0.055, 0.085);
       headGroup.add(stud);
 
-      const drop = new THREE.Mesh(goldDropGeo, crownGoldMat);
+      const drop = new THREE.Mesh(goldDropGeo, pearlMat);
       drop.scale.set(0.85, 1.35, 0.85);
       drop.position.set(side * 0.288, -0.105, 0.088);
       headGroup.add(drop);
@@ -1433,7 +1512,233 @@ export function buildStylizedCharacterRig(
     emeraldGem.position.set(0, 0.068, 0.218);
     tiaraGroup.add(emeraldGem);
     headGroup.add(tiaraGroup);
+    defaultHeadwearGroup = tiaraGroup;
   }
+
+  // 3B. EQUIPABLE PHASE 2 3D COSMETIC ACCESSORIES (detached until equipped to preserve <= 24 mesh budget)
+  const makeAccessoryGroup = (): THREE.Group => {
+    const g = new THREE.Group();
+    g.visible = false;
+    return g;
+  };
+
+  // 3B-1. Aviator Shades (Gold Rim + Dark Reflective Lenses)
+  const aviatorShadesGroup = makeAccessoryGroup();
+  {
+    const darkLensMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x020617,
+        metalness: 0.92,
+        roughness: 0.08,
+        emissive: 0x1e293b,
+        emissiveIntensity: 0.16,
+      })
+    );
+    const lensGeo = trackGeo(new THREE.CircleGeometry(0.084, 18));
+    const rimGeo = trackGeo(new THREE.TorusGeometry(0.084, 0.011, 8, 20));
+    const templeGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.008, 0.22, 6));
+    for (const side of [-1, 1]) {
+      const lens = new THREE.Mesh(lensGeo, darkLensMat);
+      lens.position.set(side * 0.114, 0.045, 0.308);
+      lens.scale.set(1.08, 0.88, 1);
+      lens.rotation.y = side * 0.12;
+      aviatorShadesGroup.add(lens);
+
+      const rim = new THREE.Mesh(rimGeo, goldMat);
+      rim.position.copy(lens.position);
+      rim.scale.copy(lens.scale);
+      rim.rotation.copy(lens.rotation);
+      aviatorShadesGroup.add(rim);
+
+      const arm = new THREE.Mesh(templeGeo, goldMat);
+      arm.rotation.x = Math.PI / 2;
+      arm.position.set(side * 0.235, 0.055, 0.16);
+      aviatorShadesGroup.add(arm);
+    }
+    const bridgeBar = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.009, 0.009, 0.22, 8)),
+      goldMat
+    );
+    bridgeBar.rotation.z = Math.PI / 2;
+    bridgeBar.position.set(0, 0.105, 0.312);
+    aviatorShadesGroup.add(bridgeBar);
+    mergeGroupMeshesByMaterial(aviatorShadesGroup);
+  }
+
+  // 3B-2. Royal Monocle (Golden Eyeglass + Translucent Glass + Hanging Chain)
+  const royalMonocleGroup = makeAccessoryGroup();
+  {
+    const monocleRim = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.072, 0.011, 10, 22)),
+      goldMat
+    );
+    monocleRim.position.set(0.108, 0.045, 0.312);
+    monocleRim.rotation.y = 0.1;
+    royalMonocleGroup.add(monocleRim);
+
+    const monocleGlass = new THREE.Mesh(
+      trackGeo(new THREE.CircleGeometry(0.068, 18)),
+      trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xbae6fd,
+          transparent: true,
+          opacity: 0.28,
+        })
+      )
+    );
+    monocleGlass.position.set(0.108, 0.045, 0.311);
+    monocleGlass.rotation.y = 0.1;
+    royalMonocleGroup.add(monocleGlass);
+
+    const chainCord = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.006, 0.006, 0.2, 6)),
+      goldMat
+    );
+    chainCord.position.set(0.178, -0.055, 0.285);
+    chainCord.rotation.z = -0.18;
+    royalMonocleGroup.add(chainCord);
+  }
+
+  // 3B-3. Tycoon Fedora Hat (Wide Brim + Pinched Crown + Gold Ribbon Band)
+  const fedoraHatGroup = makeAccessoryGroup();
+  fedoraHatGroup.position.set(0, 0.305, 0.015);
+  fedoraHatGroup.rotation.z = -0.08;
+  fedoraHatGroup.rotation.x = -0.06;
+  {
+    const fedoraFeltMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        roughness: 0.68,
+        metalness: 0.08,
+      })
+    );
+    const brim = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.365, 0.385, 0.026, 24)),
+      fedoraFeltMat
+    );
+    fedoraHatGroup.add(brim);
+
+    const crown = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.205, 0.245, 0.175, 20)),
+      fedoraFeltMat
+    );
+    crown.position.y = 0.092;
+    fedoraHatGroup.add(crown);
+
+    const hatBand = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.242, 0.246, 0.036, 20)),
+      goldMat
+    );
+    hatBand.position.y = 0.032;
+    fedoraHatGroup.add(hatBand);
+    mergeGroupMeshesByMaterial(fedoraHatGroup);
+  }
+
+  // 3B-4. Cyber Neon Headset (Curved Headband + Glowing Cyan Earcups)
+  const neonHeadsetGroup = makeAccessoryGroup();
+  {
+    const darkArmorMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x0f172a,
+        metalness: 0.65,
+        roughness: 0.25,
+      })
+    );
+    const cyanGlowMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x22d3ee,
+        emissive: 0x06b6d4,
+        emissiveIntensity: 0.9,
+        roughness: 0.18,
+        metalness: 0.35,
+      })
+    );
+    const arcBand = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.325, 0.024, 10, 24, Math.PI)),
+      darkArmorMat
+    );
+    arcBand.position.set(0, 0.03, -0.01);
+    neonHeadsetGroup.add(arcBand);
+
+    const cupGeo = trackGeo(new THREE.CylinderGeometry(0.088, 0.088, 0.056, 16));
+    cupGeo.rotateZ(Math.PI / 2);
+    const ledRingGeo = trackGeo(new THREE.TorusGeometry(0.072, 0.014, 8, 18));
+    ledRingGeo.rotateY(Math.PI / 2);
+
+    for (const side of [-1, 1]) {
+      const cup = new THREE.Mesh(cupGeo, darkArmorMat);
+      cup.position.set(side * 0.312, -0.01, -0.01);
+      neonHeadsetGroup.add(cup);
+
+      const led = new THREE.Mesh(ledRingGeo, cyanGlowMat);
+      led.position.set(side * 0.338, -0.01, -0.01);
+      neonHeadsetGroup.add(led);
+    }
+    mergeGroupMeshesByMaterial(neonHeadsetGroup);
+  }
+
+  // 3B-5. 24K Imperial Gold Crown (Ornate Crown + Pearl Tips + Ruby Centerpiece)
+  const goldCrownGroup = makeAccessoryGroup();
+  goldCrownGroup.position.set(0, 0.315, 0.02);
+  goldCrownGroup.rotation.x = -0.05;
+  {
+    const crownBandMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xfde047,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.34,
+        roughness: 0.14,
+        metalness: 0.82,
+      })
+    );
+    const rubyMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf43f5e,
+        emissive: 0xe11d48,
+        emissiveIntensity: 0.58,
+        roughness: 0.12,
+        metalness: 0.35,
+      })
+    );
+    const band = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.225, 0.195, 0.088, 22)),
+      crownBandMat
+    );
+    band.position.y = 0.03;
+    goldCrownGroup.add(band);
+
+    const pearlTipGeo = trackGeo(new THREE.SphereGeometry(0.02, 8, 8));
+    const peakGeo = trackGeo(new THREE.ConeGeometry(0.048, 0.145, 4));
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+      const px = Math.sin(a) * 0.18;
+      const pz = Math.cos(a) * 0.18;
+      const pk = new THREE.Mesh(peakGeo, crownBandMat);
+      pk.position.set(px, 0.135, pz);
+      pk.rotation.y = a;
+      goldCrownGroup.add(pk);
+
+      const pearl = new THREE.Mesh(pearlTipGeo, pearlMat);
+      pearl.position.set(px, 0.215, pz);
+      goldCrownGroup.add(pearl);
+    }
+
+    const rubyGem = new THREE.Mesh(
+      trackGeo(new THREE.OctahedronGeometry(0.046, 0)),
+      rubyMat
+    );
+    rubyGem.position.set(0, 0.04, 0.216);
+    goldCrownGroup.add(rubyGem);
+    mergeGroupMeshesByMaterial(goldCrownGroup);
+  }
+
+  const accessoryGroups: Record<Exclude<AvatarAccessoryId, 'none'>, THREE.Group> = {
+    aviator_shades: aviatorShadesGroup,
+    royal_monocle: royalMonocleGroup,
+    fedora_hat: fedoraHatGroup,
+    neon_headset: neonHeadsetGroup,
+    gold_crown: goldCrownGroup,
+  };
 
   // 4. TOGGLEABLE 3D MINI JAIL BARS FOREGROUND (Appears when player is stranded on Đảo Hoang!)
   const jailBarsGroup = new THREE.Group();
@@ -1469,8 +1774,32 @@ export function buildStylizedCharacterRig(
     rightBrow,
     mouthArc,
   ]);
+  if (defaultHeadwearGroup) {
+    headExcluded.add(defaultHeadwearGroup);
+  }
+  if (defaultEyewearGroup) {
+    headExcluded.add(defaultEyewearGroup);
+  }
   mergeGroupMeshesByMaterial(headGroup, headExcluded);
+  if (defaultHeadwearGroup) {
+    mergeGroupMeshesByMaterial(defaultHeadwearGroup);
+  }
+  if (defaultEyewearGroup) {
+    mergeGroupMeshesByMaterial(defaultEyewearGroup);
+  }
   mergeGroupMeshesByMaterial(jailBarsGroup);
+
+  for (const accGroup of Object.values(accessoryGroups)) {
+    accGroup.traverse((obj) => {
+      if (
+        obj instanceof THREE.Mesh &&
+        obj.geometry &&
+        !disposables.includes(obj.geometry)
+      ) {
+        disposables.push(obj.geometry);
+      }
+    });
+  }
 
   scene.traverse((obj) => {
     if (
@@ -1523,6 +1852,15 @@ export function buildStylizedCharacterRig(
     mouthArc,
     propPivot,
     jailBarsGroup,
+    suitMat,
+    lapelMat,
+    accentMat,
+    defaultSuitHex: persona.suitHex,
+    defaultLapelHex: persona.lapelHex,
+    defaultAccentHex: persona.accentHex,
+    defaultHeadwearGroup,
+    defaultEyewearGroup,
+    accessoryGroups,
     hemiLight,
     keyLight,
     rimLight,
@@ -1575,6 +1913,7 @@ export const PlayerAvatar3D: React.FC<PlayerAvatar3DProps> = ({
   isBot = false,
   isActive = false,
   showBotStamp = false,
+  cosmetics = null,
   size = 'lg',
   className = '',
   ariaLabel,
@@ -1583,15 +1922,23 @@ export const PlayerAvatar3D: React.FC<PlayerAvatar3DProps> = ({
   const subscriberRef = useRef<AvatarSubscriber | null>(null);
   const pointerRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
+  const suitId: AvatarSuitId = cosmetics?.avatarSuit ?? 'classic';
+  const accessoryId: AvatarAccessoryId = cosmetics?.avatarAccessory ?? 'none';
+  const backdropId: AvatarBackdropId = cosmetics?.avatarBackdrop ?? 'classic';
+
   const stateRef = useRef({
     mood,
     phaseSeed,
     facingSign,
     isActive,
+    suitId,
+    accessoryId,
   });
-  stateRef.current = { mood, phaseSeed, facingSign, isActive };
+  stateRef.current = { mood, phaseSeed, facingSign, isActive, suitId, accessoryId };
 
   const persona = CHARACTER_PERSONAS[archetype] || CHARACTER_PERSONAS.car;
+  const backdropMeta = getAvatarBackdropMeta(backdropId);
+  const backdropGradient = backdropMeta.gradient ?? persona.backdropGradient;
   const sizeSpec = SIZE_CLASSES[size];
 
   useEffect(() => {
@@ -1636,7 +1983,7 @@ export const PlayerAvatar3D: React.FC<PlayerAvatar3DProps> = ({
     if (subscriberRef.current) {
       sharedAvatarEngine.refreshSubscriber(subscriberRef.current);
     }
-  }, [mood, isActive, sizeSpec.pixel]);
+  }, [mood, isActive, suitId, accessoryId, backdropId, sizeSpec.pixel]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (sharedAvatarEngine.getQualityTier() === 'low') return;
@@ -1662,11 +2009,14 @@ export const PlayerAvatar3D: React.FC<PlayerAvatar3DProps> = ({
       onPointerLeave={handlePointerLeave}
       data-avatar-archetype={archetype}
       data-avatar-mood={mood}
+      data-avatar-suit={suitId}
+      data-avatar-accessory={accessoryId}
+      data-avatar-backdrop={backdropId}
       className={`relative ${sizeSpec.box} ${sizeSpec.radius} ${sizeSpec.border} ${
         isActive ? 'border-[#e2b857] ring-2 ring-[#c89b3c]/55' : 'border-[#ede5d5]'
       } shrink-0 select-none shadow-md transition-transform duration-150 ${className}`}
       style={{
-        background: `radial-gradient(circle at 50% 24%, rgba(255,255,255,0.28) 0%, transparent 58%), linear-gradient(180deg, ${persona.backdropGradient[0]} 0%, ${persona.backdropGradient[1]} 100%)`,
+        background: `radial-gradient(circle at 50% 24%, rgba(255,255,255,0.28) 0%, transparent 58%), linear-gradient(180deg, ${backdropGradient[0]} 0%, ${backdropGradient[1]} 100%)`,
       }}
     >
       <canvas
