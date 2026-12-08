@@ -109,6 +109,10 @@ def clear_scene() -> None:
             bpy.data.actions.remove(act)
 
 
+def get_principled_bsdf(mat: bpy.types.Material) -> bpy.types.Node:
+    return next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+
+
 def make_materials(suit_srgb: tuple[float, float, float]) -> dict[str, bpy.types.Material]:
     suit_lin = (
         srgb_to_linear_channel(suit_srgb[0]),
@@ -121,7 +125,7 @@ def make_materials(suit_srgb: tuple[float, float, float]) -> dict[str, bpy.types
     def create_pbr(name: str, base_color, roughness: float, metallic: float = 0.0) -> bpy.types.Material:
         mat = bpy.data.materials.new(name=name)
         mat.use_nodes = True
-        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        bsdf = get_principled_bsdf(mat)
         bsdf.inputs["Base Color"].default_value = base_color
         bsdf.inputs["Roughness"].default_value = roughness
         bsdf.inputs["Metallic"].default_value = metallic
@@ -139,7 +143,7 @@ def make_materials(suit_srgb: tuple[float, float, float]) -> dict[str, bpy.types
     mat_vcol = bpy.data.materials.new(name="mat_body_vcol")
     mat_vcol.use_nodes = True
     nt = mat_vcol.node_tree
-    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf = get_principled_bsdf(mat_vcol)
     bsdf.inputs["Roughness"].default_value = 0.50
     bsdf.inputs["Metallic"].default_value = 0.05
     vcol_node = nt.nodes.new(type="ShaderNodeAttribute")
@@ -213,11 +217,12 @@ def add_bmesh_part(
     bmesh.ops.transform(tmp, matrix=xf, verts=tmp.verts[:])
 
     lin_col = srgb_rgba_to_linear(vcol_srgb)
-    bone_id = bone_id_map[bone_name]
+    bone_id = bone_id_map[bone_name] if bone_tag_layer is not None else 0
     vert_map: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
     for v in tmp.verts:
         nv = bm.verts.new(v.co)
-        nv[bone_tag_layer] = bone_id
+        if bone_tag_layer is not None:
+            nv[bone_tag_layer] = bone_id
         vert_map[v] = nv
 
     for f in tmp.faces:
@@ -661,6 +666,33 @@ def verify_pawn_health(
     return ngons, non_manifold, unweighted_verts, tri_count, z_min, z_max
 
 
+def _export_glb(out_path: str, animated: bool) -> int:
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    kwargs = dict(
+        filepath=out_path,
+        export_format="GLB",
+        use_selection=True,
+        export_yup=True,
+        export_apply=not animated,
+        export_animations=animated,
+        export_skins=animated,
+        export_vertex_color="ACTIVE",
+        export_all_vertex_colors=False,
+        export_image_format="NONE",
+    )
+    if animated:
+        kwargs.update(
+            export_animation_mode="ACTIONS",
+            export_force_sampling=False,
+            export_def_bones=True,
+            export_optimize_animation_size=True,
+            export_optimize_animation_keep_anim_armature=False,
+            export_optimize_animation_keep_anim_object=False,
+        )
+    bpy.ops.export_scene.gltf(**kwargs)
+    return os.path.getsize(out_path)
+
+
 def build_and_export_pawn(archetype: str) -> dict[str, object]:
     clear_scene()
     meta = ARCHETYPE_META[archetype]
@@ -684,30 +716,11 @@ def build_and_export_pawn(archetype: str) -> dict[str, object]:
     mesh_obj.select_set(True)
     bpy.context.view_layer.objects.active = arm_obj
 
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
     out_path = os.path.join(OUTPUT_DIR, f"pawn_{archetype}.glb")
-    bpy.ops.export_scene.gltf(
-        filepath=out_path,
-        export_format="GLB",
-        use_selection=True,
-        export_yup=True,
-        export_apply=False,
-        export_animations=True,
-        export_animation_mode="ACTIONS",
-        export_force_sampling=False,
-        export_def_bones=True,
-        export_optimize_animation_size=True,
-        export_optimize_animation_keep_anim_armature=False,
-        export_optimize_animation_keep_anim_object=False,
-        export_skins=True,
-        export_vertex_color="ACTIVE",
-        export_all_vertex_colors=False,
-        export_image_format="NONE",
-    )
+    file_bytes = _export_glb(out_path, animated=True)
 
     bone_count = len(arm_obj.data.bones)
     track_names = [t.name for t in arm_obj.animation_data.nla_tracks]
-    file_bytes = os.path.getsize(out_path)
     return {
         "archetype": archetype,
         "out_path": out_path,
@@ -728,7 +741,7 @@ def make_trophy_materials() -> dict[str, bpy.types.Material]:
     def create_pbr(name: str, base_color, roughness: float, metallic: float = 0.0) -> bpy.types.Material:
         mat = bpy.data.materials.new(name=name)
         mat.use_nodes = True
-        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        bsdf = get_principled_bsdf(mat)
         bsdf.inputs["Base Color"].default_value = base_color
         bsdf.inputs["Roughness"].default_value = roughness
         bsdf.inputs["Metallic"].default_value = metallic
@@ -750,7 +763,7 @@ def make_trophy_materials() -> dict[str, bpy.types.Material]:
     mat_podium_marble = bpy.data.materials.new(name="mat_podium_marble")
     mat_podium_marble.use_nodes = True
     nt = mat_podium_marble.node_tree
-    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf = get_principled_bsdf(mat_podium_marble)
     bsdf.inputs["Base Color"].default_value = srgb_rgba_to_linear((0.973, 0.980, 0.988, 1.0))  # #F8FAFC
     bsdf.inputs["Roughness"].default_value = 0.44
     bsdf.inputs["Metallic"].default_value = 0.08
@@ -1005,30 +1018,11 @@ def build_and_export_trophy_podium() -> dict[str, object]:
     mesh_obj.select_set(True)
     bpy.context.view_layer.objects.active = arm_obj
 
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
     out_path = os.path.join(OUTPUT_DIR, "trophy_podium.glb")
-    bpy.ops.export_scene.gltf(
-        filepath=out_path,
-        export_format="GLB",
-        use_selection=True,
-        export_yup=True,
-        export_apply=False,
-        export_animations=True,
-        export_animation_mode="ACTIONS",
-        export_force_sampling=False,
-        export_def_bones=True,
-        export_optimize_animation_size=True,
-        export_optimize_animation_keep_anim_armature=False,
-        export_optimize_animation_keep_anim_object=False,
-        export_skins=True,
-        export_vertex_color="ACTIVE",
-        export_all_vertex_colors=False,
-        export_image_format="NONE",
-    )
+    file_bytes = _export_glb(out_path, animated=True)
 
     bone_count = len(arm_obj.data.bones)
     track_names = [t.name for t in arm_obj.animation_data.nla_tracks]
-    file_bytes = os.path.getsize(out_path)
     assert file_bytes <= 30_720, f"trophy_podium.glb size {file_bytes} > 30720 bytes"
     return {
         "archetype": "trophy_podium",
@@ -1045,11 +1039,272 @@ def build_and_export_trophy_podium() -> dict[str, object]:
     }
 
 
+def make_corner_static_materials() -> dict[str, bpy.types.Material]:
+    """Creates at most 2 PBR materials (metallic gold + linear vertex-colored body) for static corner landmarks."""
+    mat_gold = bpy.data.materials.new(name="mat_corner_gold")
+    mat_gold.use_nodes = True
+    bsdf_g = get_principled_bsdf(mat_gold)
+    bsdf_g.inputs["Base Color"].default_value = srgb_rgba_to_linear((0.980, 0.790, 0.120, 1.0))
+    bsdf_g.inputs["Roughness"].default_value = 0.24
+    bsdf_g.inputs["Metallic"].default_value = 0.78
+
+    mat_vcol = bpy.data.materials.new(name="mat_corner_vcol")
+    mat_vcol.use_nodes = True
+    nt = mat_vcol.node_tree
+    bsdf_v = get_principled_bsdf(mat_vcol)
+    bsdf_v.inputs["Roughness"].default_value = 0.44
+    bsdf_v.inputs["Metallic"].default_value = 0.08
+    vcol_node = nt.nodes.new(type="ShaderNodeAttribute")
+    vcol_node.attribute_name = "Col"
+    nt.links.new(vcol_node.outputs["Color"], bsdf_v.inputs["Base Color"])
+
+    return {"gold": mat_gold, "vcol": mat_vcol}
+
+
+def verify_static_prop_health(
+    name: str,
+    mesh_obj: bpy.types.Object,
+    max_tris: int = 900,
+    max_mats: int = 2,
+) -> tuple[int, int, int, float, float]:
+    check_bm = bmesh.new()
+    check_bm.from_mesh(mesh_obj.data)
+    check_bm.edges.ensure_lookup_table()
+    check_bm.faces.ensure_lookup_table()
+    ngons = sum(1 for f in check_bm.faces if len(f.verts) > 4)
+    non_manifold = sum(1 for e in check_bm.edges if not e.is_manifold)
+    z_coords = [v.co.z for v in check_bm.verts]
+    z_min = min(z_coords) if z_coords else 0.0
+    z_max = max(z_coords) if z_coords else 0.0
+    tri_count = sum(max(1, len(f.verts) - 2) for f in check_bm.faces)
+    check_bm.free()
+
+    mat_count = len(mesh_obj.data.materials)
+    assert ngons == 0, f"{name}: found {ngons} ngons"
+    assert non_manifold == 0, f"{name}: found {non_manifold} non-manifold edges"
+    assert tri_count <= max_tris, f"{name}: tris {tri_count} > {max_tris}"
+    assert mat_count <= max_mats, f"{name}: materials {mat_count} > {max_mats}"
+    return ngons, non_manifold, tri_count, z_min, z_max
+
+
+def _build_and_export_static_corner(
+    name: str,
+    build_fn,
+    max_tris: int = 900,
+    max_bytes: int = 22_528,
+) -> dict[str, object]:
+    clear_scene()
+    materials = make_corner_static_materials()
+    bm = bmesh.new()
+    col_layer = bm.loops.layers.color.new("Col")
+
+    def part(
+        mat_idx: int,
+        kind: str,
+        pos=(0.0, 0.0, 0.0),
+        rot=(0.0, 0.0, 0.0),
+        scale=(1.0, 1.0, 1.0),
+        vcol=(0.98, 0.98, 0.99, 1.0),
+        smooth: bool | None = None,
+        **params,
+    ):
+        use_smooth = smooth if smooth is not None else (
+            kind in ("sphere", "ico") or (kind == "cyl" and params.get("segs", 10) >= 8)
+        )
+        add_bmesh_part(
+            bm=bm,
+            col_layer=col_layer,
+            bone_name="",
+            bone_tag_layer=None,
+            mat_idx=mat_idx,
+            bone_id_map={},
+            kind=kind,
+            pos=pos,
+            rot=rot,
+            scale=scale,
+            vcol_srgb=vcol,
+            smooth=use_smooth,
+            **params,
+        )
+
+    build_fn(part)
+
+    mesh_data = bpy.data.meshes.new(f"{name}_Mesh")
+    bm.to_mesh(mesh_data)
+    bm.free()
+
+    if mesh_data.color_attributes:
+        mesh_data.color_attributes.active_color_index = 0
+        mesh_data.color_attributes.render_color_index = 0
+
+    mesh_obj = bpy.data.objects.new(name, mesh_data)
+    bpy.context.collection.objects.link(mesh_obj)
+    mesh_data.materials.append(materials["gold"])
+    mesh_data.materials.append(materials["vcol"])
+
+    ngons, non_manifold, tri_count, z_min, z_max = verify_static_prop_health(
+        name, mesh_obj, max_tris=max_tris, max_mats=2
+    )
+
+    bpy.ops.object.select_all(action="DESELECT")
+    mesh_obj.select_set(True)
+    bpy.context.view_layer.objects.active = mesh_obj
+
+    out_path = os.path.join(OUTPUT_DIR, f"{name}.glb")
+    file_bytes = _export_glb(out_path, animated=False)
+    assert file_bytes <= max_bytes, f"{name}.glb size {file_bytes} > {max_bytes} bytes"
+    return {
+        "archetype": name,
+        "out_path": out_path,
+        "tris": tri_count,
+        "bones": 0,
+        "tracks": 0,
+        "bytes": file_bytes,
+        "ngons": ngons,
+        "non_manifold": non_manifold,
+        "unweighted": 0,
+        "z_min": z_min,
+        "z_max": z_max,
+    }
+
+
+def _populate_corner_start_crest(part) -> None:
+    """Corner 0: Sculpted Vietnamese 5-point golden star medallion with faceted halo ring."""
+    M_GOLD, M_VCOL = 0, 1
+    crimson = (0.86, 0.12, 0.24, 1.0)
+    emerald = (0.06, 0.72, 0.48, 1.0)
+
+    # Central crimson medallion hub + front/back bevelled emerald accent caps
+    part(M_VCOL, "cyl", pos=(0.0, 0.0, 0.0), rot=(math.pi / 2, 0.0, 0.0), r1=0.105, r2=0.105, h=0.075, segs=10, vcol=crimson, smooth=True)
+    part(M_VCOL, "ico", pos=(0.0, 0.0, 0.0), scale=(1.0, 0.55, 1.0), r=0.078, subdivisions=1, vcol=emerald, smooth=False)
+
+    # 5 radiating 3D star rays in X-Z plane (spinning cleanly around Z in Blender / Y in Three.js)
+    for i in range(5):
+        a = (i / 5.0) * math.pi * 2.0
+        rx = math.sin(a) * 0.135
+        rz = math.cos(a) * 0.135
+        part(
+            M_GOLD,
+            "cyl",
+            pos=(rx, 0.0, rz),
+            rot=(0.0, a, 0.0),
+            scale=(1.0, 0.52, 1.0),
+            r1=0.068,
+            r2=0.008,
+            h=0.19,
+            segs=4,
+            smooth=False,
+        )
+
+    # 8-segment faceted outer golden halo frame
+    for i in range(8):
+        a = (i / 8.0) * math.pi * 2.0
+        px = math.sin(a) * 0.25
+        pz = math.cos(a) * 0.25
+        part(
+            M_GOLD,
+            "box",
+            pos=(px, 0.0, pz),
+            rot=(0.0, a, 0.0),
+            size=(0.20, 0.042, 0.038),
+        )
+
+
+def _populate_corner_island_mascot(part) -> None:
+    """Corner 8: Tropical toucan mascot inside a red-and-white lifebuoy ring (-Y Front)."""
+    M_GOLD, M_VCOL = 0, 1
+    orange = (0.98, 0.34, 0.13, 1.0)
+    cream = (0.98, 0.98, 0.99, 1.0)
+    teal_dark = (0.08, 0.24, 0.32, 1.0)
+    red = (0.92, 0.24, 0.24, 1.0)
+    ink = (0.09, 0.12, 0.18, 1.0)
+
+    # Segmented red-and-white lifebuoy ring at z = -0.08
+    for i in range(8):
+        a = (i / 8.0) * math.pi * 2.0
+        rx = math.sin(a) * 0.205
+        ry = math.cos(a) * 0.205
+        col = red if i % 2 == 0 else cream
+        part(
+            M_VCOL,
+            "cyl",
+            pos=(rx, ry, -0.08),
+            rot=(0.0, 0.0, -a),
+            r1=0.052,
+            r2=0.052,
+            h=0.155,
+            segs=6,
+            vcol=col,
+            smooth=True,
+        )
+
+    # Plump toucan body + white belly + dark folded wing fins
+    part(M_VCOL, "sphere", pos=(0.0, 0.0, 0.01), scale=(0.95, 0.95, 1.15), r=0.175, u_segs=10, v_segs=6, vcol=orange, smooth=True)
+    part(M_VCOL, "sphere", pos=(0.0, -0.08, -0.01), scale=(0.9, 0.85, 1.0), r=0.125, u_segs=8, v_segs=6, vcol=cream, smooth=True)
+    for side in (-1, 1):
+        part(M_VCOL, "box", pos=(side * 0.165, 0.01, -0.01), rot=(0.15, side * 0.18, 0.0), size=(0.045, 0.15, 0.16), vcol=teal_dark)
+
+    # Head crest feather + twin eyes + curved golden beak pointing -Y (glTF +Z)
+    part(M_VCOL, "cyl", pos=(0.0, 0.03, 0.20), rot=(-0.45, 0.0, 0.0), r1=0.045, r2=0.01, h=0.11, segs=5, vcol=red, smooth=True)
+    for side in (-1, 1):
+        part(M_VCOL, "ico", pos=(side * 0.068, -0.145, 0.115), r=0.024, subdivisions=1, vcol=ink, smooth=True)
+    part(M_GOLD, "cyl", pos=(0.0, -0.22, 0.075), rot=(math.pi / 2 + 0.18, 0.0, 0.0), r1=0.068, r2=0.022, h=0.20, segs=6, smooth=True)
+
+
+def _populate_corner_stadium_trophy(part) -> None:
+    """Corner 16: Twin-handled golden Championship Cup grounded at z=0."""
+    M_GOLD, M_VCOL = 0, 1
+    slate = (0.20, 0.255, 0.333, 1.0)
+    crimson = (0.86, 0.12, 0.24, 1.0)
+
+    part(M_VCOL, "cyl", pos=(0.0, 0.0, 0.05), r1=0.20, r2=0.16, h=0.10, segs=10, vcol=slate, smooth=True)
+    part(M_GOLD, "cyl", pos=(0.0, 0.0, 0.115), r1=0.165, r2=0.145, h=0.03, segs=10, smooth=True)
+    part(M_GOLD, "cyl", pos=(0.0, 0.0, 0.21), r1=0.06, r2=0.085, h=0.17, segs=8, smooth=True)
+    part(M_VCOL, "cyl", pos=(0.0, 0.0, 0.305), r1=0.11, r2=0.10, h=0.035, segs=10, vcol=crimson, smooth=True)
+    part(M_GOLD, "cyl", pos=(0.0, 0.0, 0.425), r1=0.105, r2=0.21, h=0.22, segs=10, smooth=True)
+    part(M_GOLD, "cyl", pos=(0.0, 0.0, 0.54), r1=0.225, r2=0.21, h=0.035, segs=10, smooth=True)
+    for side in (-1, 1):
+        part(M_GOLD, "box", pos=(side * 0.24, 0.0, 0.43), rot=(0.0, side * 0.18, 0.0), size=(0.095, 0.042, 0.17))
+    part(M_GOLD, "ico", pos=(0.0, 0.0, 0.60), r=0.065, subdivisions=1, smooth=False)
+
+
+def _populate_corner_world_jet(part) -> None:
+    """Corner 24: Sleek swept-wing passenger airliner pointing -Y (glTF +Z Forward)."""
+    M_GOLD, M_VCOL = 0, 1
+    white = (0.97, 0.98, 0.99, 1.0)
+    cyan = (0.16, 0.71, 0.96, 1.0)
+    red = (0.92, 0.24, 0.24, 1.0)
+    slate = (0.20, 0.26, 0.34, 1.0)
+
+    # Tapered main fuselage along Y (nose toward -Y, tail toward +Y)
+    part(M_VCOL, "cyl", pos=(0.0, 0.02, 0.0), rot=(math.pi / 2, 0.0, 0.0), r1=0.135, r2=0.11, h=1.02, segs=12, vcol=white, smooth=True)
+    # Streamlined nose cone at -Y
+    part(M_VCOL, "cyl", pos=(0.0, -0.61, -0.01), rot=(math.pi / 2, 0.0, 0.0), r1=0.132, r2=0.018, h=0.26, segs=12, vcol=white, smooth=True)
+    # Wraparound cockpit canopy visor
+    part(M_VCOL, "box", pos=(0.0, -0.50, 0.078), rot=(0.24, 0.0, 0.0), size=(0.155, 0.19, 0.075), vcol=cyan)
+
+    # Swept main wings + winglets + twin under-wing turbofan pods
+    for side in (-1, 1):
+        part(M_VCOL, "box", pos=(side * 0.37, 0.03, -0.015), rot=(0.0, 0.0, side * 0.26), size=(0.64, 0.25, 0.042), vcol=cyan)
+        part(M_VCOL, "box", pos=(side * 0.68, 0.12, 0.055), rot=(0.0, -side * 0.22, side * 0.26), size=(0.04, 0.15, 0.13), vcol=red)
+        part(M_GOLD, "cyl", pos=(side * 0.28, -0.06, -0.075), rot=(math.pi / 2, 0.0, 0.0), r1=0.052, r2=0.045, h=0.21, segs=8, smooth=True)
+        part(M_VCOL, "cyl", pos=(side * 0.28, -0.165, -0.075), rot=(math.pi / 2, 0.0, 0.0), r1=0.048, r2=0.048, h=0.03, segs=8, vcol=slate, smooth=True)
+
+    # Vertical tailfin + horizontal stabilizers at +Y
+    part(M_VCOL, "box", pos=(0.0, 0.44, 0.18), rot=(-0.28, 0.0, 0.0), size=(0.045, 0.23, 0.30), vcol=red)
+    for side in (-1, 1):
+        part(M_VCOL, "box", pos=(side * 0.16, 0.46, 0.05), rot=(0.0, 0.0, side * 0.22), size=(0.26, 0.14, 0.034), vcol=cyan)
+
+
 def build_all_pawns() -> list[dict[str, object]]:
     results = []
     for archetype in ("car", "yacht", "jet", "crown"):
         results.append(build_and_export_pawn(archetype))
     results.append(build_and_export_trophy_podium())
+    results.append(_build_and_export_static_corner("corner_start_crest", _populate_corner_start_crest))
+    results.append(_build_and_export_static_corner("corner_island_mascot", _populate_corner_island_mascot))
+    results.append(_build_and_export_static_corner("corner_stadium_trophy", _populate_corner_stadium_trophy))
+    results.append(_build_and_export_static_corner("corner_world_jet", _populate_corner_world_jet))
     return results
 
 

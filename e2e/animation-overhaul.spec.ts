@@ -18,11 +18,15 @@ test.describe('Phase 2 — 3D Animation Overhaul Verification Suite', () => {
     await expect(page.locator('body')).toHaveAttribute('data-state', 'playing');
     await expect(page.locator('body')).toHaveAttribute('data-cinematic', 'on');
 
-    // Wait for all 4 Blender rigged pawn GLBs to upgrade asynchronously
+    // Wait for all 4 rigged pawn GLBs + 4 sculpted corner landmark GLBs to upgrade asynchronously
     await expect
       .poll(() => loadedGlbs.size, { timeout: 10_000 })
-      .toBeGreaterThanOrEqual(4);
+      .toBeGreaterThanOrEqual(8);
     expect(Array.from(loadedGlbs).sort()).toEqual([
+      'corner_island_mascot.glb',
+      'corner_stadium_trophy.glb',
+      'corner_start_crest.glb',
+      'corner_world_jet.glb',
       'pawn_car.glb',
       'pawn_crown.glb',
       'pawn_jet.glb',

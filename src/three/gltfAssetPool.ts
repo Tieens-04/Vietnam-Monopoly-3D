@@ -50,23 +50,43 @@ export interface GltfAssetPoolOptions {
 }
 
 export interface GltfAssetPool {
-  load: (url: string) => Promise<GltfAssetTemplate | null>;
-  acquireClone: (url: string) => Promise<GltfClonedInstance | null>;
+  load: (
+    url: string,
+    contractLimits?: Partial<GltfContractLimits>
+  ) => Promise<GltfAssetTemplate | null>;
+  acquireClone: (
+    url: string,
+    contractLimits?: Partial<GltfContractLimits>
+  ) => Promise<GltfClonedInstance | null>;
   getCachedSync: (url: string) => GltfAssetTemplate | null;
   dispose: () => void;
 }
 
-const DEFAULT_CONTRACT_LIMITS: GltfContractLimits = {
+export const DEFAULT_CONTRACT_LIMITS: GltfContractLimits = {
   maxBones: 12,
   maxTriangles: 1800,
   requiredClips: CHARACTER_CLIP_NAMES,
 };
 
+export const CHARACTER_CONTRACT_LIMITS: GltfContractLimits = DEFAULT_CONTRACT_LIMITS;
+
+export const TROPHY_PODIUM_CONTRACT_LIMITS: GltfContractLimits = {
+  maxBones: 4,
+  maxTriangles: 1200,
+  requiredClips: ['podium_rise', 'trophy_idle'],
+};
+
+export const STATIC_LANDMARK_CONTRACT_LIMITS: GltfContractLimits = {
+  maxBones: 0,
+  maxTriangles: 900,
+  requiredClips: [],
+};
+
 /**
- * Validates triangle budget, bone cap, and clip names for rigged `.glb` character assets
- * so low-end iGPU devices never receive oversized meshes or broken NLA rigs.
+ * Validates triangle budget, bone cap, and clip names for `.glb` assets
+ * so low-end iGPU devices never receive oversized meshes or broken rigs.
  */
-export function validateCharacterGltfContract(
+export function validateGltfAssetContract(
   scene: THREE.Object3D,
   animations: readonly THREE.AnimationClip[],
   limits: Partial<GltfContractLimits> = {}
@@ -119,7 +139,56 @@ export function validateCharacterGltfContract(
   };
 }
 
-function disposeObjectSubtreeResources(root: THREE.Object3D): void {
+/**
+ * Backward-compatible alias enforcing `CHARACTER_CONTRACT_LIMITS` by default.
+ */
+export function validateCharacterGltfContract(
+  scene: THREE.Object3D,
+  animations: readonly THREE.AnimationClip[],
+  limits: Partial<GltfContractLimits> = {}
+): GltfContractValidationResult {
+  return validateGltfAssetContract(scene, animations, {
+    ...CHARACTER_CONTRACT_LIMITS,
+    ...limits,
+  });
+}
+
+/**
+ * Marks cached GLTF template geometries and materials as `sharedStatic = true`
+ * and normalizes PBR values for consistent lighting across WebGLRenderers.
+ */
+export function normalizeGltfTemplate(scene: THREE.Object3D): void {
+  const clamp01 = (v: number): number =>
+    Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.5;
+
+  const normalizeMat = (mat: THREE.Material) => {
+    mat.userData = { ...mat.userData, sharedStatic: true };
+    if (mat instanceof THREE.MeshStandardMaterial) {
+      mat.roughness = clamp01(mat.roughness);
+      mat.metalness = clamp01(mat.metalness);
+      if (!Number.isFinite(mat.envMapIntensity)) {
+        mat.envMapIntensity = 1.0;
+      }
+    }
+  };
+
+  scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    if (mesh.geometry) {
+      mesh.geometry.userData = { ...mesh.geometry.userData, sharedStatic: true };
+    }
+    if (Array.isArray(mesh.material)) {
+      mesh.material.forEach(normalizeMat);
+    } else if (mesh.material) {
+      normalizeMat(mesh.material);
+    }
+  });
+}
+
+function disposeUnsharedSubtreeResources(root: THREE.Object3D): void {
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
@@ -143,6 +212,37 @@ function disposeObjectSubtreeResources(root: THREE.Object3D): void {
       mesh.material.forEach(disposeMaterial);
     } else if (mesh.material) {
       disposeMaterial(mesh.material);
+    }
+  });
+}
+
+function disposeTemplateResourcesForce(root: THREE.Object3D): void {
+  const geos = new Set<THREE.BufferGeometry>();
+  const mats = new Set<THREE.Material>();
+  const texs = new Set<THREE.Texture>();
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (mesh.geometry && !geos.has(mesh.geometry)) {
+      geos.add(mesh.geometry);
+      mesh.geometry.dispose();
+    }
+    const collectMat = (m: THREE.Material) => {
+      if (mats.has(m)) return;
+      mats.add(m);
+      const std = m as THREE.MeshStandardMaterial;
+      for (const tex of [std.map, std.normalMap, std.roughnessMap, std.emissiveMap]) {
+        if (tex && !texs.has(tex)) {
+          texs.add(tex);
+          tex.dispose();
+        }
+      }
+      m.dispose();
+    };
+    if (Array.isArray(mesh.material)) {
+      mesh.material.forEach(collectMat);
+    } else if (mesh.material) {
+      collectMat(mesh.material);
     }
   });
 }
@@ -181,36 +281,74 @@ export function createGltfAssetPool(options: GltfAssetPoolOptions = {}): GltfAss
   };
 
   const rawLoader = options.loadGltf ?? loadViaGltfLoader;
+  const warnedInvalidUrls = new Set<string>();
 
-  const load = (url: string): Promise<GltfAssetTemplate | null> => {
-    if (disposed) return Promise.resolve(null);
-    const cached = cache.get(url);
-    if (cached) return Promise.resolve(cached);
-
-    const pending = inFlight.get(url);
-    if (pending) return pending;
-
-    const promise = rawLoader(url)
-      .then((template) => {
-        inFlight.delete(url);
-        if (disposed) {
-          disposeObjectSubtreeResources(template.scene);
-          return null;
-        }
-        cache.set(url, template);
-        return template;
-      })
-      .catch(() => {
-        inFlight.delete(url);
-        return null;
-      });
-
-    inFlight.set(url, promise);
-    return promise;
+  const satisfiesContract = (
+    url: string,
+    template: GltfAssetTemplate,
+    contractLimits?: Partial<GltfContractLimits>
+  ): boolean => {
+    if (!contractLimits) return true;
+    const res = validateGltfAssetContract(
+      template.scene,
+      template.animations,
+      contractLimits
+    );
+    if (!res.valid && !warnedInvalidUrls.has(url)) {
+      warnedInvalidUrls.add(url);
+      console.warn(`[gltfAssetPool] Rejected ${url}: ${res.issues.join('; ')}`);
+    }
+    return res.valid;
   };
 
-  const acquireClone = async (url: string): Promise<GltfClonedInstance | null> => {
-    const [template, cloneFn] = await Promise.all([load(url), ensureCloneSkeleton()]);
+  const load = (
+    url: string,
+    contractLimits?: Partial<GltfContractLimits>
+  ): Promise<GltfAssetTemplate | null> => {
+    if (disposed) return Promise.resolve(null);
+    const cached = cache.get(url);
+    if (cached) {
+      return Promise.resolve(
+        satisfiesContract(url, cached, contractLimits) ? cached : null
+      );
+    }
+
+    let promise = inFlight.get(url);
+    if (!promise) {
+      promise = rawLoader(url)
+        .then((template) => {
+          inFlight.delete(url);
+          if (disposed) {
+            disposeUnsharedSubtreeResources(template.scene);
+            return null;
+          }
+          normalizeGltfTemplate(template.scene);
+          cache.set(url, template);
+          return template;
+        })
+        .catch(() => {
+          inFlight.delete(url);
+          return null;
+        });
+
+      inFlight.set(url, promise);
+    }
+
+    if (!contractLimits) return promise;
+    return promise.then((template) => {
+      if (!template) return null;
+      return satisfiesContract(url, template, contractLimits) ? template : null;
+    });
+  };
+
+  const acquireClone = async (
+    url: string,
+    contractLimits?: Partial<GltfContractLimits>
+  ): Promise<GltfClonedInstance | null> => {
+    const [template, cloneFn] = await Promise.all([
+      load(url, contractLimits),
+      ensureCloneSkeleton(),
+    ]);
     if (!template || disposed) return null;
     try {
       return {
@@ -232,10 +370,11 @@ export function createGltfAssetPool(options: GltfAssetPoolOptions = {}): GltfAss
     if (disposed) return;
     disposed = true;
     for (const template of cache.values()) {
-      disposeObjectSubtreeResources(template.scene);
+      disposeTemplateResourcesForce(template.scene);
     }
     cache.clear();
     inFlight.clear();
+    warnedInvalidUrls.clear();
     loaderInstance = null;
   };
 
@@ -245,4 +384,37 @@ export function createGltfAssetPool(options: GltfAssetPoolOptions = {}): GltfAss
     getCachedSync,
     dispose,
   };
+}
+
+let sharedSingletonPoolRaw: GltfAssetPool | null = null;
+let sharedSingletonPoolFacade: GltfAssetPool | null = null;
+
+/**
+ * Returns a single shared GLTF template pool across the main board and Shop preview
+ * stages. Its `.dispose()` is a safe no-op so unmounting one canvas never breaks
+ * cached templates in another canvas.
+ */
+export function getSharedGltfAssetPool(): GltfAssetPool {
+  if (!sharedSingletonPoolRaw || !sharedSingletonPoolFacade) {
+    const raw = createGltfAssetPool();
+    sharedSingletonPoolRaw = raw;
+    sharedSingletonPoolFacade = {
+      load: raw.load,
+      acquireClone: raw.acquireClone,
+      getCachedSync: raw.getCachedSync,
+      dispose: () => {
+        // Shared template cache persists across canvas mount/unmount boundaries.
+      },
+    };
+  }
+  return sharedSingletonPoolFacade;
+}
+
+/**
+ * Explicitly tears down the shared GLTF template singleton (used by tests or full app teardown).
+ */
+export function disposeSharedGltfAssetPool(): void {
+  sharedSingletonPoolRaw?.dispose();
+  sharedSingletonPoolRaw = null;
+  sharedSingletonPoolFacade = null;
 }

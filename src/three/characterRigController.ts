@@ -2,7 +2,12 @@ import * as THREE from 'three';
 import { getTokenFinishMeta, type TokenFinishId } from '../game/cosmetics';
 import { GraphicsQualityTier, PlayerState } from '../game/types';
 import { AnimationDirector, createManagedGsapTimeline } from './animationDirector';
-import { CharacterClipName, CHARACTER_CLIP_NAMES, GltfAssetPool } from './gltfAssetPool';
+import {
+  CHARACTER_CONTRACT_LIMITS,
+  CharacterClipName,
+  CHARACTER_CLIP_NAMES,
+  GltfAssetPool,
+} from './gltfAssetPool';
 import {
   createPlayerTokenMesh,
   createTokenFinishPedestalGroup,
@@ -209,6 +214,7 @@ export function applyOwnerColorTintToRig(
     const isSuit = mat.name === 'mat_suit';
     const isSuitDark = mat.name === 'mat_suit_dark';
     if (!isSuit && !isSuitDark) {
+      mat.userData = { ...mat.userData, sharedStatic: true };
       return mat;
     }
     if (mat.userData?.rigInstanceCloned) {
@@ -219,7 +225,11 @@ export function applyOwnerColorTintToRig(
     if (existing) return existing;
 
     const cloned = mat.clone();
-    cloned.userData = { ...cloned.userData, rigInstanceCloned: true };
+    cloned.userData = {
+      ...cloned.userData,
+      rigInstanceCloned: true,
+      sharedStatic: false,
+    };
     applyProps(cloned, isSuit);
     clonedMap.set(mat, cloned);
     return cloned;
@@ -272,7 +282,10 @@ function disposeFallbackMesh(group: THREE.Group | null): void {
   });
 }
 
-function disposeRigMaterials(root: THREE.Object3D | null): void {
+/**
+ * Disposes only instance-cloned suit materials on a GLB rig without touching shared template resources.
+ */
+export function disposeClonedRigMaterials(root: THREE.Object3D | null): void {
   if (!root) return;
   root.removeFromParent();
   root.traverse((obj) => {
@@ -351,7 +364,7 @@ export function createCharacterRigController(
       entry.mixer.uncacheRoot(entry.rigRoot);
     }
     disposeFallbackMesh(entry.fallbackMesh);
-    disposeRigMaterials(entry.rigRoot);
+    disposeClonedRigMaterials(entry.rigRoot);
     entry.pedestalRefs.dispose();
     entry.fallbackMesh = null;
     entry.rigRoot = null;
@@ -364,10 +377,10 @@ export function createCharacterRigController(
     const targetGen = entry.generation;
     const url = getModelUrl(entry.tokenType);
 
-    void gltfPool.acquireClone(url).then((cloned) => {
+    void gltfPool.acquireClone(url, CHARACTER_CONTRACT_LIMITS).then((cloned) => {
       if (disposed || entry.generation !== targetGen || entries.get(entry.playerId) !== entry) {
         if (cloned) {
-          disposeRigMaterials(cloned.scene);
+          disposeClonedRigMaterials(cloned.scene);
         }
         return;
       }

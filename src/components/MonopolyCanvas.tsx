@@ -59,6 +59,7 @@ import {
   createTopCappedBoxGeometry,
   OwnershipBuildingSuiteRefs,
   ProtrudingPriceTabRefs,
+  upgradeCornerDioramaHeroFromGltf,
 } from '../three/models';
 import {
   computeHopKinematics,
@@ -120,7 +121,7 @@ import {
   createBuildingAnimator,
   detectNewlyCompletedMonopolies,
 } from '../three/buildingAnimator';
-import { createGltfAssetPool, GltfAssetPool } from '../three/gltfAssetPool';
+import { getSharedGltfAssetPool, GltfAssetPool } from '../three/gltfAssetPool';
 import {
   resolveBuildingVisualStyle,
   type BuildingThemeId,
@@ -939,7 +940,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
 
       const animationDirector = createAnimationDirector();
       const animationEventBus = createAnimationEventDispatcher();
-      const gltfAssetPool = createGltfAssetPool();
+      const gltfAssetPool = getSharedGltfAssetPool();
       const cameraDirector = createCameraDirector();
       animationDirectorRef.current = animationDirector;
       animationEventBusRef.current = animationEventBus;
@@ -1603,6 +1604,13 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           dioramaGroup.rotation.y = -tf.rotationY;
           tileGroup.add(dioramaGroup);
           cornerAnims.push(dioramaAnim);
+          void upgradeCornerDioramaHeroFromGltf(dioramaAnim, gltfAssetPool, {
+            isDisposed: () => webglContextLost,
+            onSwapped: () => {
+              shadowMapDirty = true;
+              wakeRenderRef.current?.();
+            },
+          });
         }
 
         const accentHex =

@@ -5,7 +5,7 @@ import {
   createManagedGsapTimeline,
 } from './animationDirector';
 import { CharacterRigController } from './characterRigController';
-import { GltfAssetPool } from './gltfAssetPool';
+import { GltfAssetPool, TROPHY_PODIUM_CONTRACT_LIMITS } from './gltfAssetPool';
 
 export const TROPHY_PODIUM_MODEL_URL = '/assets/models/trophy_podium.glb';
 export const PODIUM_BASE_Y = 0.18;
@@ -369,7 +369,9 @@ export function createEndgameCeremonySystem(
   const ensureTrophyGlbLoaded = (): void => {
     if (disposed || glbLoadStarted) return;
     glbLoadStarted = true;
-    void gltfPool.acquireClone(TROPHY_PODIUM_MODEL_URL).then((cloned) => {
+    void gltfPool
+      .acquireClone(TROPHY_PODIUM_MODEL_URL, TROPHY_PODIUM_CONTRACT_LIMITS)
+      .then((cloned) => {
       if (disposed || !cloned) return;
       cloned.scene.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
