@@ -2452,6 +2452,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
             characterRigs.removePlayer(id);
             tokenGroupsRef.current.delete(id);
             transparentListDirty = true;
+            aoCacheDirty = true;
             sceneShadowCastersMoved = true;
           }
         }
@@ -2474,6 +2475,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           if (!prevToken || prevToken !== token) {
             tokenGroupsRef.current.set(p.id, token);
             transparentListDirty = true;
+            aoCacheDirty = true;
             sceneShadowCastersMoved = true;
           }
           if (
@@ -2780,6 +2782,8 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
               entry.buildingSuite = nextSuite;
               entry.lastOwnerSignature = '';
               entry.lastBadgeSignature = '';
+              transparentListDirty = true;
+              aoCacheDirty = true;
               sceneShadowCastersMoved = true;
             }
 

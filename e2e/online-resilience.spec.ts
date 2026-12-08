@@ -161,16 +161,38 @@ test.describe('Online Resilience, Multiplayer Integrity & Timing Regressions', (
       .click({ force: true, timeout: 1000 })
       .catch(() => {});
 
-    // Wait for reconnect & delayed snapshot sync to complete
+    // Wait deterministically for reconnect + snapshot sync to complete
     await expect
       .poll(() => outboundWire.some((m) => m.type === 'RECONNECT_ROOM'), { timeout: 10_000 })
       .toBe(true);
     holdNextReconnect = false;
-    await hostPage.waitForTimeout(1200);
+    await expect(hostPage.getByTestId('bt-roll-dice-btn')).toBeEnabled({ timeout: 10_000 });
 
     // ZERO GAME_ACTION messages should have been queued offline or replayed upon reconnect!
     const replayedActions = outboundWire.filter((m) => m.type === 'GAME_ACTION');
     expect(replayedActions).toEqual([]);
+
+    // Verify OnlineChatDrawer ([data-online-chat-drawer="true"]) blocks global board hotkeys while focused/interacted
+    await hostPage.getByTestId('bt-action-chat-btn').click();
+    const chatPanel = hostPage.getByTestId('bt-online-chat-panel');
+    await expect(chatPanel).toBeVisible();
+    await hostPage.getByTestId('bt-chat-input').fill('ncp');
+    await expect(hostPage.locator('body')).toHaveAttribute('data-theme', 'day');
+    await expect(hostPage.locator('body')).toHaveAttribute('data-cinematic', 'on');
+    await chatPanel.evaluate((el) => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyN', key: 'n', bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyC', key: 'c', bubbles: true }));
+    });
+    await expect(hostPage.locator('body')).toHaveAttribute('data-theme', 'day');
+    await expect(hostPage.locator('body')).toHaveAttribute('data-cinematic', 'on');
+    await hostPage.getByTestId('bt-chat-close-btn').click();
+    await expect(chatPanel).toBeHidden();
+
+    // Closing chat restores board hotkeys cleanly
+    await hostPage.keyboard.press('KeyN');
+    await expect(hostPage.locator('body')).toHaveAttribute('data-theme', 'night');
+    await hostPage.keyboard.press('KeyN');
+    await expect(hostPage.locator('body')).toHaveAttribute('data-theme', 'day');
 
     // After fresh snapshot sync, Roll button is unlocked and clicking once sends a valid ROLL_DICE with revision metadata
     await expect(hostPage.getByTestId('bt-roll-dice-btn')).toBeEnabled();
@@ -375,22 +397,28 @@ test.describe('Online Resilience, Multiplayer Integrity & Timing Regressions', (
     await confirmRollBtn.click();
 
     // After Host's roll consumes EVEN, selectedDiceChoice must immediately return to NORMAL
-    // Wait for either a Host landing modal (skip it) or Guest's turn
+    // Wait deterministically for either a Host landing modal (skip it) or Guest's turn
     const hostSkip = hostPage.getByRole('button', { name: /Bỏ Qua|Xác Nhận/i }).first();
-    for (let step = 0; step < 3; step++) {
-      await hostPage.waitForTimeout(1800);
-      if (await hostSkip.isVisible().catch(() => false)) {
-        await hostSkip.click().catch(() => {});
-      }
-      if (await guestPage.getByTestId('bt-roll-dice-btn').isVisible().catch(() => false)) {
-        break;
-      }
-      // If Host rolled doubles and got another roll on the same turn, EVEN must ALREADY be reset to false!
-      if (await evenBtn.isVisible().catch(() => false)) {
-        await expect(evenBtn).toHaveAttribute('aria-pressed', 'false');
-        break;
-      }
-    }
+    await expect
+      .poll(
+        async () => {
+          if (await hostSkip.isVisible().catch(() => false)) {
+            await hostSkip.click().catch(() => {});
+          }
+          if (await guestPage.getByTestId('bt-roll-dice-btn').isVisible().catch(() => false)) {
+            return 'guest-turn';
+          }
+          if (await evenBtn.isVisible().catch(() => false)) {
+            const pressed = await evenBtn.getAttribute('aria-pressed').catch(() => null);
+            if (pressed === 'false') {
+              return 'host-even-reset';
+            }
+          }
+          return 'pending';
+        },
+        { timeout: 15_000, intervals: [250] }
+      )
+      .not.toBe('pending');
 
     expect(hostErrors).toEqual([]);
     expect(guestErrors).toEqual([]);

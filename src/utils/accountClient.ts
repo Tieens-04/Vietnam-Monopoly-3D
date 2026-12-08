@@ -6,9 +6,13 @@ import {
   type PlayerCosmeticLoadout,
   type PublicAccountProfile,
 } from '../game/cosmetics';
-import { resolveApiUrl } from './serverOrigin';
+import { resolveApiUrl, resolveConfiguredServerOrigin } from './serverOrigin';
 
 export const AUTH_TOKEN_STORAGE_KEY = 'bt_vn_auth_token';
+
+function isCrossOriginServer(): boolean {
+  return resolveConfiguredServerOrigin() !== null;
+}
 
 export interface AccountActionResult {
   ok: boolean;
@@ -17,6 +21,14 @@ export interface AccountActionResult {
 
 function readStoredAuthToken(): string | null {
   if (typeof window === 'undefined') return null;
+  if (!isCrossOriginServer()) {
+    try {
+      window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
+    return null;
+  }
   try {
     const raw = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
     return raw && raw.trim().length > 0 ? raw.trim() : null;
@@ -28,7 +40,7 @@ function readStoredAuthToken(): string | null {
 function writeStoredAuthToken(token: string | null): void {
   if (typeof window === 'undefined') return;
   try {
-    if (token) {
+    if (token && isCrossOriginServer()) {
       window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
     } else {
       window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
@@ -171,7 +183,8 @@ export function useAccountSession() {
           setError(msg);
           return { ok: false, error: msg };
         }
-        const nextToken = typeof data.authToken === 'string' ? data.authToken : null;
+        const nextToken =
+          isCrossOriginServer() && typeof data.authToken === 'string' ? data.authToken : null;
         const nextAccount = (data.account as PublicAccountProfile | null) ?? null;
         writeStoredAuthToken(nextToken);
         setAuthToken(nextToken);
@@ -209,7 +222,8 @@ export function useAccountSession() {
           setError(msg);
           return { ok: false, error: msg };
         }
-        const nextToken = typeof data.authToken === 'string' ? data.authToken : null;
+        const nextToken =
+          isCrossOriginServer() && typeof data.authToken === 'string' ? data.authToken : null;
         const nextAccount = (data.account as PublicAccountProfile | null) ?? null;
         writeStoredAuthToken(nextToken);
         setAuthToken(nextToken);

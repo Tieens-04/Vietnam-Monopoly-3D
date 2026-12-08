@@ -17,10 +17,12 @@ import {
 import {
   AUTH_COOKIE_NAME,
   AUTH_TOKEN_TTL_MS,
+  AuthBusyError,
   extractAuthTokenFromRequest,
   resolveAuthTokenSecret,
   signAuthToken,
   verifyAuthToken,
+  type AuthTokenClaims,
 } from './authService';
 import { attachMultiplayerWebSocketServer, type MultiplayerWsServerHandle } from './wsServer';
 
@@ -41,6 +43,8 @@ const DEFAULT_BOT_QUIP_RATE_LIMIT_MAX = 20;
 const DEFAULT_BOT_QUIP_RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_AUTH_RATE_LIMIT_MAX = 25;
 const DEFAULT_AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
+const DEFAULT_RTC_CONFIG_RATE_LIMIT_MAX = 12;
+const DEFAULT_RTC_CONFIG_RATE_LIMIT_WINDOW_MS = 60_000;
 
 function createIpRateLimiter(maxRequests: number, windowMs: number): (ip: string) => boolean {
   const timestampsByIp = new Map<string, number[]>();
@@ -67,8 +71,15 @@ function createIpRateLimiter(maxRequests: number, windowMs: number): (ip: string
   };
 }
 
+function isHttpsRequest(req: Request): boolean {
+  return (
+    req.secure ||
+    (Boolean(req.app?.get('trust proxy')) && req.headers['x-forwarded-proto'] === 'https')
+  );
+}
+
 function setAuthCookie(req: Request, res: Response, token: string): void {
-  const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const isSecure = isHttpsRequest(req);
   const maxAgeSec = Math.floor(AUTH_TOKEN_TTL_MS / 1000);
   const parts = [
     `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}`,
@@ -84,7 +95,7 @@ function setAuthCookie(req: Request, res: Response, token: string): void {
 }
 
 function clearAuthCookie(req: Request, res: Response): void {
-  const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const isSecure = isHttpsRequest(req);
   const parts = [
     `${AUTH_COOKIE_NAME}=`,
     'Path=/',
@@ -99,6 +110,10 @@ function clearAuthCookie(req: Request, res: Response): void {
 }
 
 function handleAccountRouteError(res: Response, err: unknown): void {
+  if (err instanceof AuthBusyError) {
+    res.status(err.statusCode).json({ error: err.message, code: 'AUTH_BUSY' });
+    return;
+  }
   if (err instanceof AccountStoreError) {
     res.status(err.statusCode).json({ error: err.message, code: err.code });
     return;
@@ -398,11 +413,15 @@ async function handleBotQuip(req: Request, res: Response): Promise<void> {
  * Builds the WebRTC ICE server list with default STUN servers plus optional
  * TURN configuration from `TURN_URLS`, `TURN_USERNAME`, and `TURN_CREDENTIAL`.
  */
-export function buildRtcIceServers(): RTCIceServer[] {
-  const iceServers: RTCIceServer[] = [
+export function buildDefaultStunServers(): RTCIceServer[] {
+  return [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
   ];
+}
+
+export function buildRtcIceServers(): RTCIceServer[] {
+  const iceServers: RTCIceServer[] = buildDefaultStunServers();
 
   const turnUrls = (process.env.TURN_URLS ?? '')
     .split(',')
@@ -518,7 +537,7 @@ export async function resolveRtcIceServers(
         Authorization: `Bearer ${cfToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ ttl: 86400 }),
+      body: JSON.stringify({ ttl: 3600 }),
     };
   } else if (meteredDomain && meteredKey) {
     const cleanHost = meteredDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
@@ -568,6 +587,13 @@ export interface CreateAppServerOptions {
   botQuipRateLimitWindowMs?: number;
   authRateLimitMax?: number;
   authRateLimitWindowMs?: number;
+  rtcConfigRateLimitMax?: number;
+  rtcConfigRateLimitWindowMs?: number;
+  wsMaxClients?: number;
+  wsMaxClientsPerIp?: number;
+  wsAllowedOrigins?: string[];
+  wsCreateRoomRateLimitMax?: number;
+  wsCreateRoomRateLimitWindowMs?: number;
   generateBotQuip?: (payload: BotQuipPayload) => Promise<string | null>;
   accountStore?: AccountStore;
   authTokenSecret?: string;
@@ -581,12 +607,49 @@ export interface CreatedAppServer {
   close: () => Promise<void>;
 }
 
+const STATIC_ASSET_EXT_RE =
+  /\.(?:js|mjs|cjs|css|map|glb|gltf|bin|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|otf|wasm|mp3|ogg|wav|webmanifest)$/i;
+
+export async function initAccountStoreWithRetry(
+  store: Pick<AccountStore, 'init'>,
+  options: {
+    maxAttempts?: number;
+    backoffMs?: number[];
+  } = {}
+): Promise<void> {
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 3);
+  const backoffMs = options.backoffMs ?? [1000, 2500];
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await store.init();
+      return;
+    } catch (err) {
+      lastError = err;
+      if (attempt >= maxAttempts) {
+        break;
+      }
+      const delayMs = backoffMs[Math.min(attempt - 1, backoffMs.length - 1)] ?? 1000;
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+  }
+  throw lastError;
+}
+
 export async function createAppServer(
   options: CreateAppServerOptions = {}
 ): Promise<CreatedAppServer> {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  const trustProxy =
+    process.env.NODE_ENV === 'production' ||
+    process.env.TRUST_PROXY === '1' ||
+    process.env.TRUST_PROXY === 'true';
+  if (trustProxy) {
+    app.set('trust proxy', 1);
+  }
 
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -629,13 +692,22 @@ export async function createAppServer(
           localFilePath: localAccountFilePath,
         }));
   try {
-    await accountStore.init();
+    if (!options.accountStore && accountStore.backendKind === 'mongodb') {
+      await initAccountStoreWithRetry(accountStore);
+    } else {
+      await accountStore.init();
+    }
   } catch (err) {
-    if (options.accountStore || accountStore.backendKind !== 'mongodb') {
+    if (
+      options.accountStore ||
+      accountStore.backendKind !== 'mongodb' ||
+      process.env.ALLOW_MONGO_LOCAL_FALLBACK !== 'true'
+    ) {
+      await accountStore.close().catch(() => {});
       throw err;
     }
     console.error(
-      '[accounts] MongoDB connection failed on startup; falling back to local file store:',
+      '[accounts] MongoDB connection failed after retries; falling back to local file store (ALLOW_MONGO_LOCAL_FALLBACK=true):',
       err instanceof Error ? err.message : err
     );
     await accountStore.close().catch(() => {});
@@ -649,6 +721,12 @@ export async function createAppServer(
     generateBotQuip: options.generateBotQuip ?? generateOptionalOnlineBotQuip,
     accountStore,
     verifyAuthToken: (token) => verifyAuthToken(token, tokenSecret),
+    trustProxy,
+    maxClients: options.wsMaxClients,
+    maxClientsPerIp: options.wsMaxClientsPerIp,
+    allowedOrigins: options.wsAllowedOrigins,
+    createRoomRateLimitMax: options.wsCreateRoomRateLimitMax,
+    createRoomRateLimitWindowMs: options.wsCreateRoomRateLimitWindowMs,
   });
 
   const checkBotQuipLimit = createIpRateLimiter(
@@ -659,6 +737,21 @@ export async function createAppServer(
     options.authRateLimitMax ?? DEFAULT_AUTH_RATE_LIMIT_MAX,
     options.authRateLimitWindowMs ?? DEFAULT_AUTH_RATE_LIMIT_WINDOW_MS
   );
+  const checkRtcConfigLimit = createIpRateLimiter(
+    options.rtcConfigRateLimitMax ?? DEFAULT_RTC_CONFIG_RATE_LIMIT_MAX,
+    options.rtcConfigRateLimitWindowMs ?? DEFAULT_RTC_CONFIG_RATE_LIMIT_WINDOW_MS
+  );
+
+  const authenticateRequest = async (req: Request): Promise<AuthTokenClaims | null> => {
+    const token = extractAuthTokenFromRequest(req);
+    const claims = verifyAuthToken(token, tokenSecret);
+    if (!claims) return null;
+    const currentVersion = await accountStore.getTokenVersion(claims.accountId);
+    if (currentVersion === null || currentVersion !== claims.tokenVersion) {
+      return null;
+    }
+    return claims;
+  };
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.status(200).json({
@@ -690,7 +783,7 @@ export async function createAppServer(
         displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
       });
       const authToken = signAuthToken(
-        { accountId: account.accountId, username: account.username },
+        { accountId: account.accountId, username: account.username, tokenVersion: 0 },
         tokenSecret
       );
       setAuthCookie(req, res, authToken);
@@ -719,8 +812,9 @@ export async function createAppServer(
         res.status(401).json({ error: 'Sai tên đăng nhập hoặc mật khẩu.' });
         return;
       }
+      const tokenVersion = (await accountStore.getTokenVersion(account.accountId)) ?? 0;
       const authToken = signAuthToken(
-        { accountId: account.accountId, username: account.username },
+        { accountId: account.accountId, username: account.username, tokenVersion },
         tokenSecret
       );
       setAuthCookie(req, res, authToken);
@@ -730,20 +824,24 @@ export async function createAppServer(
     }
   });
 
-  app.post('/api/auth/logout', (req: Request, res: Response) => {
+  app.post('/api/auth/logout', async (req: Request, res: Response) => {
+    const token = extractAuthTokenFromRequest(req);
+    const claims = verifyAuthToken(token, tokenSecret);
+    if (claims) {
+      await accountStore.revokeSessions(claims.accountId).catch(() => null);
+    }
     clearAuthCookie(req, res);
     res.status(200).json({ ok: true });
   });
 
   app.get('/api/auth/me', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
-    const token = extractAuthTokenFromRequest(req);
-    const claims = verifyAuthToken(token, tokenSecret);
-    if (!claims) {
-      res.status(200).json({ account: null });
-      return;
-    }
     try {
+      const claims = await authenticateRequest(req);
+      if (!claims) {
+        res.status(200).json({ account: null });
+        return;
+      }
       const account = await accountStore.findById(claims.accountId);
       res.status(200).json({ account });
     } catch (err) {
@@ -752,8 +850,13 @@ export async function createAppServer(
   });
 
   app.patch('/api/account/profile', async (req: Request, res: Response) => {
-    const token = extractAuthTokenFromRequest(req);
-    const claims = verifyAuthToken(token, tokenSecret);
+    let claims: AuthTokenClaims | null = null;
+    try {
+      claims = await authenticateRequest(req);
+    } catch (err) {
+      handleAccountRouteError(res, err);
+      return;
+    }
     if (!claims) {
       res.status(401).json({ error: 'Vui lòng đăng nhập để cập nhật hồ sơ.' });
       return;
@@ -776,8 +879,13 @@ export async function createAppServer(
   });
 
   app.post('/api/shop/purchase', async (req: Request, res: Response) => {
-    const token = extractAuthTokenFromRequest(req);
-    const claims = verifyAuthToken(token, tokenSecret);
+    let claims: AuthTokenClaims | null = null;
+    try {
+      claims = await authenticateRequest(req);
+    } catch (err) {
+      handleAccountRouteError(res, err);
+      return;
+    }
     if (!claims) {
       res.status(401).json({ error: 'Vui lòng đăng nhập để mua vật phẩm trong Shop.' });
       return;
@@ -803,8 +911,13 @@ export async function createAppServer(
   });
 
   app.put('/api/account/loadout', async (req: Request, res: Response) => {
-    const token = extractAuthTokenFromRequest(req);
-    const claims = verifyAuthToken(token, tokenSecret);
+    let claims: AuthTokenClaims | null = null;
+    try {
+      claims = await authenticateRequest(req);
+    } catch (err) {
+      handleAccountRouteError(res, err);
+      return;
+    }
     if (!claims) {
       res.status(401).json({ error: 'Vui lòng đăng nhập để đổi trang bị.' });
       return;
@@ -826,8 +939,37 @@ export async function createAppServer(
     }
   });
 
-  app.get('/api/rtc-config', async (_req: Request, res: Response) => {
+  app.get('/api/rtc-config', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkRtcConfigLimit(ip)) {
+      res.status(429).json({
+        error: 'Quá nhiều yêu cầu cấu hình thoại. Vui lòng thử lại sau.',
+      });
+      return;
+    }
+
+    const roomCodeHeader = req.headers['x-bt-room-code'];
+    const sessionTokenHeader = req.headers['x-bt-session-token'];
+    const roomCode = typeof roomCodeHeader === 'string' ? roomCodeHeader : '';
+    const sessionToken = typeof sessionTokenHeader === 'string' ? sessionTokenHeader : '';
+    const hasRoomSession = wsHandle.roomManager.hasValidParticipantSession(roomCode, sessionToken);
+    let hasAccountAuth = false;
+    if (!hasRoomSession) {
+      try {
+        hasAccountAuth = (await authenticateRequest(req)) !== null;
+      } catch {
+        hasAccountAuth = false;
+      }
+    }
+
+    if (!hasRoomSession && !hasAccountAuth) {
+      res.status(200).json({
+        iceServers: buildDefaultStunServers(),
+      });
+      return;
+    }
+
     const iceServers = await resolveRtcIceServers();
     res.status(200).json({
       iceServers,
@@ -881,6 +1023,18 @@ export async function createAppServer(
         })
       );
     }
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (
+        (req.method === 'GET' || req.method === 'HEAD') &&
+        (req.path.startsWith('/assets/') ||
+          req.path.startsWith('/icons/') ||
+          STATIC_ASSET_EXT_RE.test(req.path))
+      ) {
+        res.status(404).type('text/plain').send('Static asset not found');
+        return;
+      }
+      next();
+    });
     app.get('*', (_req: Request, res: Response) => {
       const indexHtml = path.join(distPath, 'index.html');
       if (fs.existsSync(indexHtml)) {
@@ -906,7 +1060,7 @@ export async function createAppServer(
 }
 
 export async function startServer(): Promise<http.Server> {
-  const { httpServer } = await createAppServer();
+  const { httpServer, close } = await createAppServer();
   const port = Number(process.env.PORT) || 3000;
   await new Promise<void>((resolve) => {
     httpServer.listen(port, '0.0.0.0', () => {
@@ -914,6 +1068,30 @@ export async function startServer(): Promise<http.Server> {
       resolve();
     });
   });
+
+  let shuttingDown = false;
+  const handleShutdownSignal = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[server] Received ${signal}, shutting down gracefully...`);
+    const forceTimer = setTimeout(() => {
+      console.error('[server] Graceful shutdown timed out, forcing exit.');
+      process.exit(1);
+    }, 8_000);
+    forceTimer.unref();
+    void close()
+      .then(() => {
+        clearTimeout(forceTimer);
+        process.exit(0);
+      })
+      .catch((err) => {
+        clearTimeout(forceTimer);
+        console.error('[server] Shutdown error:', err);
+        process.exit(1);
+      });
+  };
+  process.once('SIGTERM', () => handleShutdownSignal('SIGTERM'));
+  process.once('SIGINT', () => handleShutdownSignal('SIGINT'));
 
   return httpServer;
 }

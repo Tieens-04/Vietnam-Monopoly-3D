@@ -120,6 +120,7 @@ export interface VoiceMeshClientOptions {
   getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStreamLike>;
   isSecureContext?: boolean | (() => boolean);
   fetchIceServers?: () => Promise<RTCIceServer[]>;
+  getRtcAuthHeaders?: () => Record<string, string>;
   createAudioContext?: () => AudioContextLike | null;
   attachRemoteAudioElement?: (
     participantId: string,
@@ -255,7 +256,9 @@ function attachBrowserRemoteAudioElement(
   };
 }
 
-async function fetchDefaultIceServers(): Promise<RTCIceServer[]> {
+async function fetchDefaultIceServers(
+  getHeaders?: () => Record<string, string>
+): Promise<RTCIceServer[]> {
   if (typeof fetch !== 'function') {
     return cloneIceServers(DEFAULT_ICE_SERVERS);
   }
@@ -266,10 +269,12 @@ async function fetchDefaultIceServers(): Promise<RTCIceServer[]> {
       }, RTC_CONFIG_FETCH_TIMEOUT_MS)
     : null;
   try {
-    const res = await fetch(
-      resolveApiUrl('/api/rtc-config'),
-      controller ? { signal: controller.signal } : undefined
-    );
+    const headers = getHeaders ? getHeaders() : undefined;
+    const res = await fetch(resolveApiUrl('/api/rtc-config'), {
+      credentials: 'include',
+      ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
     if (!res.ok) {
       return cloneIceServers(DEFAULT_ICE_SERVERS);
     }
@@ -308,6 +313,7 @@ interface PeerRecord {
   remoteAnalyser: AnalyserNodeLike | null;
   remoteAudioSourceCleanup: (() => void) | null;
   iceRestartTimer: ReturnType<typeof setTimeout> | null;
+  iceRestartFallbackTimer: ReturnType<typeof setTimeout> | null;
   connectionState: RTCPeerConnectionState | 'new';
   mutedLocally: boolean;
   volume: number;
@@ -361,6 +367,8 @@ export class VoiceMeshClient {
 
   private readonly peers = new Map<string, PeerRecord>();
   private readonly peerPreferences = new Map<string, PeerPreferences>();
+  private allowedPeerIds = new Set<string>();
+  private hasSyncedPeers = false;
   private readonly listeners = new Set<(snap: VoiceMeshSnapshot) => void>();
   private disposed = false;
 
@@ -386,8 +394,10 @@ export class VoiceMeshClient {
       this.iceServersFetcher = options.fetchIceServers;
       this.iceServersReadyPromise = this.loadIceServers(options.fetchIceServers);
     } else if (typeof window !== 'undefined' && typeof fetch === 'function') {
-      this.iceServersFetcher = fetchDefaultIceServers;
-      this.iceServersReadyPromise = this.loadIceServers(fetchDefaultIceServers);
+      const getHeaders = options.getRtcAuthHeaders;
+      const fetcher = () => fetchDefaultIceServers(getHeaders);
+      this.iceServersFetcher = fetcher;
+      this.iceServersReadyPromise = this.loadIceServers(fetcher);
     }
   }
 
@@ -445,6 +455,8 @@ export class VoiceMeshClient {
         targetIds.add(id);
       }
     }
+    this.hasSyncedPeers = true;
+    this.allowedPeerIds = new Set(targetIds);
 
     let changed = false;
 
@@ -471,13 +483,16 @@ export class VoiceMeshClient {
   async handleSignal(fromParticipantId: string, signal: RtcSignalPayload): Promise<void> {
     if (this.disposed) return;
     if (!fromParticipantId || fromParticipantId === this.myParticipantId) return;
+    if (this.hasSyncedPeers && !this.allowedPeerIds.has(fromParticipantId)) {
+      return;
+    }
 
     let peer = this.peers.get(fromParticipantId);
     if (!peer) {
-      // Drop stray answers for unknown peers, but accept early offers or ICE from valid peers
-      if (signal.kind === 'answer') return;
+      // Never spawn zombie peer connections from stray answers or late ICE candidates
+      if (signal.kind !== 'offer') return;
       peer = this.createPeer(fromParticipantId, {
-        attachInitial: signal.kind !== 'offer',
+        attachInitial: false,
       });
       this.emitSnapshot();
     }
@@ -490,6 +505,21 @@ export class VoiceMeshClient {
       });
 
     await activePeer.signalQueue;
+  }
+
+  async disableMic(): Promise<void> {
+    if (this.disposed) return;
+    this.micToggleEpoch += 1;
+    const changed = this.micEnabled || this.pttPressed || this.localSpeaking;
+    this.micEnabled = false;
+    this.pttPressed = false;
+    this.localSpeaking = false;
+    if (this.localAudioTrack) {
+      this.localAudioTrack.enabled = false;
+    }
+    if (changed) {
+      this.emitSnapshot();
+    }
   }
 
   async toggleMic(): Promise<void> {
@@ -717,6 +747,8 @@ export class VoiceMeshClient {
       this.teardownPeer(peer);
     }
     this.peers.clear();
+    this.allowedPeerIds.clear();
+    this.hasSyncedPeers = false;
 
     this.localAudioSourceCleanup?.();
     this.localAudioSourceCleanup = null;
@@ -785,6 +817,7 @@ export class VoiceMeshClient {
       remoteAnalyser: null,
       remoteAudioSourceCleanup: null,
       iceRestartTimer: null,
+      iceRestartFallbackTimer: null,
       connectionState: pc.connectionState ?? 'new',
       mutedLocally: prefs.mutedLocally,
       volume: prefs.volume,
@@ -1606,7 +1639,19 @@ export class VoiceMeshClient {
       if (peer.polite) {
         peer.suppressIdleRenegotiation = false;
         peer.pc.restartIce?.();
+        void this.negotiatePeer(peer);
+        return;
       }
+      if (peer.iceRestartFallbackTimer !== null) return;
+      peer.iceRestartFallbackTimer = setTimeout(() => {
+        peer.iceRestartFallbackTimer = null;
+        if (this.disposed || peer.disposed || this.peers.get(peer.participantId) !== peer) return;
+        const latestState = peer.connectionState;
+        if (latestState !== 'failed' && latestState !== 'disconnected') return;
+        peer.suppressIdleRenegotiation = false;
+        peer.pc.restartIce?.();
+        void this.negotiatePeer(peer);
+      }, 1500);
     }, this.iceRestartDelayMs);
   }
 
@@ -1614,6 +1659,10 @@ export class VoiceMeshClient {
     if (peer.iceRestartTimer !== null) {
       clearTimeout(peer.iceRestartTimer);
       peer.iceRestartTimer = null;
+    }
+    if (peer.iceRestartFallbackTimer !== null) {
+      clearTimeout(peer.iceRestartFallbackTimer);
+      peer.iceRestartFallbackTimer = null;
     }
   }
 

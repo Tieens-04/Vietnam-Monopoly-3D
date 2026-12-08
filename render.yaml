@@ -3,12 +3,14 @@ services:
     name: co-ty-phu-3d-viet-nam
     runtime: node
     plan: free
-    buildCommand: npm install && npm run build
+    buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: AUTH_TOKEN_SECRET
+        generateValue: true
       - key: GEMINI_API_KEY
         sync: false
       # Optional TURN relay variables for WebRTC Voice Chat across 4G / strict NATs.
@@ -16,8 +18,6 @@ services:
       # 1) Static TURN: TURN_URLS, TURN_USERNAME, TURN_CREDENTIAL
       # 2) Metered free TURN API: METERED_TURN_DOMAIN, METERED_API_KEY
       # 3) Cloudflare Calls TURN API: CF_TURN_KEY_ID, CF_TURN_API_TOKEN
-      # Optional MongoDB & Auth secret for Online Accounts / Shop / Cosmetics:
+      # Optional MongoDB connection string for persistent Online Accounts / Shop / Cosmetics:
       # - key: MONGODB_URI
-      #   sync: false
-      # - key: AUTH_TOKEN_SECRET
       #   sync: false

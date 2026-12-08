@@ -100,6 +100,12 @@ import {
   WORLD_TOUR_TILE_INDEX,
 } from '../game/rules';
 import {
+  buildCollectFromAllDebtQueue,
+  classifyTileLandingOutcome,
+  countUniqueHumanParticipants,
+  resolvePhaseTimeoutDefaultDecision,
+} from '../game/matchTurnEngine';
+import {
   BotQuipPayload,
   GameLogEntry,
   LuckCard,
@@ -127,6 +133,8 @@ const SEAT_SWAP_EXPIRY_MS = 15_000;
 export const BOT_TAKEOVER_EXPIRY_MS = 20_000;
 export const MAX_SPECTATORS_PER_ROOM = 4;
 const MAX_ROOMS = 100;
+export const DEFAULT_MAX_LOBBY_IDLE_MS = 30 * 60_000;
+export const DEFAULT_MAX_GAMEOVER_IDLE_MS = 15 * 60_000;
 const EMOTE_COOLDOWN_MS = 1500;
 const CHAT_COOLDOWN_MS = 800;
 const TAUNT_COOLDOWN_MS = 4000;
@@ -289,6 +297,13 @@ interface MatchRecord {
   seriesRecorded: boolean;
   logs: GameLogEntry[];
   landingCueText: string | null;
+  activeMovement: {
+    playerId: number;
+    fromTile: number;
+    path: number[];
+    startedAtMs: number;
+    durationMs: number;
+  } | null;
   chanceDeck: LuckCard[];
   nextLogId: number;
   missedTurnsByPlayer: Record<number, number>;
@@ -338,6 +353,8 @@ interface RoomRecord {
   botWatchdogKey: string | null;
   botWatchdogAttempts: number;
   cleanupTimer: ReturnType<typeof setTimeout> | null;
+  createdAt: number;
+  lastActivityAt: number;
 }
 
 export interface OnlineRoomManagerOptions {
@@ -347,11 +364,14 @@ export interface OnlineRoomManagerOptions {
   diceRng?: () => [number, number];
   accountStore?: AccountStore;
   verifyAuthToken?: (token: string) => AuthTokenClaims | null;
+  maxLobbyIdleMs?: number;
+  maxGameoverIdleMs?: number;
 }
 
 export class OnlineRoomManager {
   private readonly rooms = new Map<string, RoomRecord>();
   private readonly clientSessions = new Map<string, { roomCode: string; sessionToken: string }>();
+  private readonly clientConnections = new Map<string, { ip: string; cookieAuthToken: string | null }>();
   private readonly lastEmoteAtByClient = new Map<string, number>();
   private readonly lastChatAtByClient = new Map<string, number>();
   private readonly lastTauntAtByClient = new Map<string, number>();
@@ -362,6 +382,8 @@ export class OnlineRoomManager {
   private readonly diceRng: () => [number, number];
   private readonly accountStore?: AccountStore;
   private readonly verifyAuthToken?: (token: string) => AuthTokenClaims | null;
+  private readonly maxLobbyIdleMs: number;
+  private readonly maxGameoverIdleMs: number;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
@@ -374,6 +396,8 @@ export class OnlineRoomManager {
     this.generateBotQuip = options.generateBotQuip;
     this.accountStore = options.accountStore;
     this.verifyAuthToken = options.verifyAuthToken;
+    this.maxLobbyIdleMs = options.maxLobbyIdleMs ?? DEFAULT_MAX_LOBBY_IDLE_MS;
+    this.maxGameoverIdleMs = options.maxGameoverIdleMs ?? DEFAULT_MAX_GAMEOVER_IDLE_MS;
     this.diceRng =
       options.diceRng ??
       (() => [Math.floor(Math.random() * 6) + 1, Math.floor(Math.random() * 6) + 1]);
@@ -417,6 +441,9 @@ export class OnlineRoomManager {
 
   private clearMatchTimers(room: RoomRecord): void {
     this.clearPendingTakeoverRequest(room);
+    if (room.match) {
+      room.match.activeMovement = null;
+    }
     for (const t of room.pendingTimers) {
       clearTimeout(t);
     }
@@ -848,6 +875,23 @@ export class OnlineRoomManager {
             : {}),
           logs: room.match.logs,
           landingCueText: room.match.landingCueText,
+          ...(room.match.activeMovement
+            ? (() => {
+                const am = room.match.activeMovement;
+                const remainingMs = Math.max(0, am.startedAtMs + am.durationMs - Date.now());
+                return remainingMs > 0
+                  ? {
+                      activeMovement: {
+                        playerId: am.playerId,
+                        fromTile: am.fromTile,
+                        path: [...am.path],
+                        totalDurationMs: am.durationMs,
+                        remainingMs,
+                      },
+                    }
+                  : {};
+              })()
+            : {}),
         }
       : null;
 
@@ -995,11 +1039,49 @@ export class OnlineRoomManager {
     );
   }
 
+  public registerClientConnection(
+    clientId: string,
+    info: { ip: string; cookieAuthToken: string | null }
+  ): void {
+    this.clientConnections.set(clientId, {
+      ip: info.ip,
+      cookieAuthToken: info.cookieAuthToken,
+    });
+  }
+
+  public unregisterClientConnection(clientId: string): void {
+    this.clientConnections.delete(clientId);
+  }
+
+  public hasValidParticipantSession(roomCode: string, sessionToken: string): boolean {
+    if (!roomCode || !sessionToken) return false;
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room) return false;
+    return this.findParticipantBySession(room, sessionToken, true) !== null;
+  }
+
+  private getClientCookieAuthToken(clientId: string): string | null {
+    return this.clientConnections.get(clientId)?.cookieAuthToken ?? null;
+  }
+
+  private findOtherSeatedHumanWithAccount(
+    room: RoomRecord,
+    accountId: string,
+    excludeParticipantId?: string
+  ): HumanSeatRecord | undefined {
+    return room.humans.find(
+      (h) =>
+        !h.explicitlyLeft &&
+        h.participantId !== excludeParticipantId &&
+        h.accountId === accountId
+    );
+  }
+
   private applyParticipantAuthToken(
     room: RoomRecord,
     participantId: string,
     authToken: string | null | undefined
-  ): { accountId: string; seq: number } | null {
+  ): { accountId: string; tokenVersion: number; seq: number } | null {
     const target = this.findRoomParticipantRecord(room, participantId);
     if (!target) return null;
 
@@ -1025,29 +1107,52 @@ export class OnlineRoomManager {
       return null;
     }
 
+    const isSeatedHuman = room.humans.some(
+      (h) => !h.explicitlyLeft && h.participantId === participantId
+    );
+    if (isSeatedHuman && this.findOtherSeatedHumanWithAccount(room, claims.accountId, participantId)) {
+      target.accountId = null;
+      target.accountUsername = null;
+      if (room.status !== 'playing') {
+        target.cosmetics = { ...DEFAULT_COSMETIC_LOADOUT };
+      }
+      if (target.clientId) {
+        this.sendError(
+          target.clientId,
+          'ACCOUNT_ALREADY_SEATED',
+          'Tài khoản này đã ngồi ở một ghế khác trong phòng.'
+        );
+      }
+      return null;
+    }
+
     target.accountId = claims.accountId;
     target.accountUsername = claims.username;
     if (!this.accountStore) {
       return null;
     }
-    return { accountId: claims.accountId, seq };
+    return { accountId: claims.accountId, tokenVersion: claims.tokenVersion ?? 0, seq };
   }
 
   private async hydrateParticipantAccount(
     room: RoomRecord,
     participantId: string,
     accountId: string,
-    seq: number
+    seq: number,
+    expectedTokenVersion = 0
   ): Promise<void> {
     if (!this.accountStore) return;
     try {
-      const profile = await this.accountStore.findById(accountId);
+      const [profile, currentTokenVersion] = await Promise.all([
+        this.accountStore.findById(accountId),
+        this.accountStore.getTokenVersion(accountId),
+      ]);
       if (this.disposed || this.rooms.get(room.roomCode) !== room) return;
       const target = this.findRoomParticipantRecord(room, participantId);
       if (!target || target.authSyncSeq !== seq || target.accountId !== accountId) {
         return;
       }
-      if (!profile) {
+      if (!profile || currentTokenVersion === null || currentTokenVersion !== expectedTokenVersion) {
         target.accountId = null;
         target.accountUsername = null;
         if (room.status !== 'playing') {
@@ -1148,6 +1253,7 @@ export class OnlineRoomManager {
         authSyncSeq: 0,
       };
 
+      const nowMs = Date.now();
       const room: RoomRecord = {
         roomCode,
         status: 'lobby',
@@ -1178,11 +1284,15 @@ export class OnlineRoomManager {
         botWatchdogKey: null,
         botWatchdogAttempts: 0,
         cleanupTimer: null,
+        createdAt: nowMs,
+        lastActivityAt: nowMs,
       };
 
       this.rooms.set(roomCode, room);
       this.clientSessions.set(clientId, { roomCode, sessionToken });
-      const pendingHydrate = this.applyParticipantAuthToken(room, participantId, msg.authToken);
+      const effectiveAuth =
+        msg.authToken !== undefined ? msg.authToken : this.getClientCookieAuthToken(clientId);
+      const pendingHydrate = this.applyParticipantAuthToken(room, participantId, effectiveAuth);
 
       this.sendMessage(clientId, {
         type: 'ROOM_JOINED',
@@ -1198,7 +1308,8 @@ export class OnlineRoomManager {
           room,
           participantId,
           pendingHydrate.accountId,
-          pendingHydrate.seq
+          pendingHydrate.seq,
+          pendingHydrate.tokenVersion
         );
       }
       return;
@@ -1219,15 +1330,18 @@ export class OnlineRoomManager {
         this.sendError(clientId, 'MATCH_ALREADY_ENDED', 'Ván đấu trong phòng này đã kết thúc.');
         return;
       }
+      room.lastActivityAt = Date.now();
 
       const existingSeat = room.humans.find((h) => h.clientId === clientId && !h.explicitlyLeft);
       if (existingSeat) {
         existingSeat.connected = true;
         existingSeat.disconnectedAt = null;
         this.clearCleanupTimer(room);
+        const cookieAuth = this.getClientCookieAuthToken(clientId);
+        const effectiveAuth = msg.authToken !== undefined ? msg.authToken : cookieAuth;
         const pendingHydrate =
-          msg.authToken !== undefined
-            ? this.applyParticipantAuthToken(room, existingSeat.participantId, msg.authToken)
+          msg.authToken !== undefined || cookieAuth !== null
+            ? this.applyParticipantAuthToken(room, existingSeat.participantId, effectiveAuth)
             : null;
         this.sendMessage(clientId, {
           type: 'ROOM_JOINED',
@@ -1243,7 +1357,8 @@ export class OnlineRoomManager {
             room,
             existingSeat.participantId,
             pendingHydrate.accountId,
-            pendingHydrate.seq
+            pendingHydrate.seq,
+            pendingHydrate.tokenVersion
           );
         }
         return;
@@ -1254,13 +1369,11 @@ export class OnlineRoomManager {
         existingSpectator.connected = true;
         existingSpectator.disconnectedAt = null;
         this.clearCleanupTimer(room);
+        const cookieAuth = this.getClientCookieAuthToken(clientId);
+        const effectiveAuth = msg.authToken !== undefined ? msg.authToken : cookieAuth;
         const pendingHydrate =
-          msg.authToken !== undefined
-            ? this.applyParticipantAuthToken(
-                room,
-                existingSpectator.participantId,
-                msg.authToken
-              )
+          msg.authToken !== undefined || cookieAuth !== null
+            ? this.applyParticipantAuthToken(room, existingSpectator.participantId, effectiveAuth)
             : null;
         this.sendMessage(clientId, {
           type: 'ROOM_JOINED',
@@ -1276,7 +1389,8 @@ export class OnlineRoomManager {
             room,
             existingSpectator.participantId,
             pendingHydrate.accountId,
-            pendingHydrate.seq
+            pendingHydrate.seq,
+            pendingHydrate.tokenVersion
           );
         }
         return;
@@ -1334,10 +1448,12 @@ export class OnlineRoomManager {
         this.promoteConnectedHostIfNeeded(room);
         joiner.ready = joiner.seatIndex === room.hostSeatIndex;
         this.clientSessions.set(clientId, { roomCode: room.roomCode, sessionToken });
+        const effectiveAuth =
+          msg.authToken !== undefined ? msg.authToken : this.getClientCookieAuthToken(clientId);
         const pendingHydrate = this.applyParticipantAuthToken(
           room,
           participantId,
-          msg.authToken
+          effectiveAuth
         );
 
         this.sendMessage(clientId, {
@@ -1355,7 +1471,8 @@ export class OnlineRoomManager {
             room,
             participantId,
             pendingHydrate.accountId,
-            pendingHydrate.seq
+            pendingHydrate.seq,
+            pendingHydrate.tokenVersion
           );
         }
         return;
@@ -1390,7 +1507,9 @@ export class OnlineRoomManager {
       };
       room.spectators.push(spectator);
       this.clientSessions.set(clientId, { roomCode: room.roomCode, sessionToken });
-      const pendingHydrate = this.applyParticipantAuthToken(room, participantId, msg.authToken);
+      const effectiveSpecAuth =
+        msg.authToken !== undefined ? msg.authToken : this.getClientCookieAuthToken(clientId);
+      const pendingHydrate = this.applyParticipantAuthToken(room, participantId, effectiveSpecAuth);
 
       this.sendMessage(clientId, {
         type: 'ROOM_JOINED',
@@ -1407,7 +1526,8 @@ export class OnlineRoomManager {
           room,
           participantId,
           pendingHydrate.accountId,
-          pendingHydrate.seq
+          pendingHydrate.seq,
+          pendingHydrate.tokenVersion
         );
       }
       return;
@@ -1454,13 +1574,17 @@ export class OnlineRoomManager {
       record.connected = true;
       record.micEnabled = false;
       record.disconnectedAt = null;
+      room.lastActivityAt = Date.now();
       this.clientSessions.set(clientId, {
         roomCode: room.roomCode,
         sessionToken: record.sessionToken,
       });
+      const cookieAuth = this.getClientCookieAuthToken(clientId);
+      const effectiveReconnectAuth =
+        msg.authToken !== undefined ? msg.authToken : cookieAuth;
       const pendingHydrate =
-        msg.authToken !== undefined
-          ? this.applyParticipantAuthToken(room, record.participantId, msg.authToken)
+        msg.authToken !== undefined || cookieAuth !== null
+          ? this.applyParticipantAuthToken(room, record.participantId, effectiveReconnectAuth)
           : null;
 
       if (found.kind === 'human') {
@@ -1519,7 +1643,8 @@ export class OnlineRoomManager {
           room,
           record.participantId,
           pendingHydrate.accountId,
-          pendingHydrate.seq
+          pendingHydrate.seq,
+          pendingHydrate.tokenVersion
         );
       }
       return;
@@ -1543,6 +1668,7 @@ export class OnlineRoomManager {
       this.sendError(clientId, 'SESSION_EXPIRED', 'Không tìm thấy vị trí của bạn trong phòng.');
       return;
     }
+    room.lastActivityAt = Date.now();
 
     if (msg.type === 'LEAVE_ROOM') {
       this.handleExplicitLeave(room, participant, clientId);
@@ -1680,6 +1806,17 @@ export class OnlineRoomManager {
           return;
         }
         const spectator = participant.spectator;
+        if (
+          spectator.accountId &&
+          this.findOtherSeatedHumanWithAccount(room, spectator.accountId, spectator.participantId)
+        ) {
+          this.sendError(
+            clientId,
+            'ACCOUNT_ALREADY_SEATED',
+            'Tài khoản này đã ngồi ở một ghế khác trong phòng.'
+          );
+          return;
+        }
         room.spectators = room.spectators.filter((s) => s !== spectator);
         const tokenType = this.pickAvailableToken(room);
         const hasActiveHost = room.humans.some(
@@ -2751,18 +2888,28 @@ export class OnlineRoomManager {
     }
 
     if (msg.type === 'SYNC_ACCOUNT_SESSION') {
-      if (msg.authToken !== null && typeof msg.authToken !== 'string') {
+      if (msg.authToken !== undefined && msg.authToken !== null && typeof msg.authToken !== 'string') {
         this.sendError(clientId, 'BAD_MESSAGE', 'Mã phiên tài khoản không hợp lệ.');
         return;
+      }
+      if (msg.authToken === null) {
+        const conn = this.clientConnections.get(clientId);
+        if (conn) {
+          conn.cookieAuthToken = null;
+        }
       }
       const targetParticipantId =
         participant.kind === 'human'
           ? participant.seat.participantId
           : participant.spectator.participantId;
+      const effectiveSyncToken =
+        msg.authToken !== undefined
+          ? msg.authToken
+          : this.getClientCookieAuthToken(clientId);
       const pendingHydrate = this.applyParticipantAuthToken(
         room,
         targetParticipantId,
-        msg.authToken
+        effectiveSyncToken
       );
       this.broadcastSnapshot(room);
       if (pendingHydrate) {
@@ -2770,7 +2917,8 @@ export class OnlineRoomManager {
           room,
           targetParticipantId,
           pendingHydrate.accountId,
-          pendingHydrate.seq
+          pendingHydrate.seq,
+          pendingHydrate.tokenVersion
         );
       }
       return;
@@ -3145,6 +3293,7 @@ export class OnlineRoomManager {
       seriesRecorded: false,
       logs: initLogs,
       landingCueText: null,
+      activeMovement: null,
       chanceDeck: shuffleCards(CHANCE_CARDS),
       nextLogId: initLogs.length + 1,
       missedTurnsByPlayer: {},
@@ -3706,6 +3855,45 @@ export class OnlineRoomManager {
     );
   }
 
+  private async emitTokenMovementAndWait(
+    room: RoomRecord,
+    match: MatchRecord,
+    player: PlayerState,
+    fromTile: number,
+    path: number[],
+    speedMultiplier: number,
+    waitMs: number,
+    epoch: number
+  ): Promise<boolean> {
+    if (path.length > 0) {
+      this.emitVisualEvent(room, {
+        kind: 'TOKEN_MOVED',
+        playerId: player.id,
+        path,
+        speedMultiplier,
+      });
+      match.activeMovement = {
+        playerId: player.id,
+        fromTile,
+        path: [...path],
+        startedAtMs: Date.now(),
+        durationMs: Math.max(0, Math.round(waitMs * this.timingScale)),
+      };
+    } else {
+      match.activeMovement = null;
+    }
+    this.broadcastSnapshot(room);
+    if (waitMs <= 0) {
+      match.activeMovement = null;
+      return true;
+    }
+    const ok = await this.waitRoomBeat(room, waitMs, epoch);
+    if (room.match === match) {
+      match.activeMovement = null;
+    }
+    return ok;
+  }
+
   private async commitDiceRollOutcome(
     room: RoomRecord,
     player: PlayerState,
@@ -3729,15 +3917,20 @@ export class OnlineRoomManager {
         'negative'
       );
       this.setTurnPhase(match, 'MOVING_TOKEN');
-      this.emitVisualEvent(room, {
-        kind: 'TOKEN_MOVED',
-        playerId: player.id,
-        path: [LOST_ISLAND_TILE_INDEX],
-        speedMultiplier: 1,
-      });
-      this.broadcastSnapshot(room);
-
-      if (!(await this.waitRoomBeat(room, 650, epoch))) return;
+      if (
+        !(await this.emitTokenMovementAndWait(
+          room,
+          match,
+          player,
+          player.position,
+          [LOST_ISLAND_TILE_INDEX],
+          1,
+          650,
+          epoch
+        ))
+      ) {
+        return;
+      }
 
       player.position = LOST_ISLAND_TILE_INDEX;
       player.inJail = true;
@@ -3775,16 +3968,21 @@ export class OnlineRoomManager {
 
     const { path, finalTile, passedStart } = computeForwardSteps(player.position, moveSteps);
     this.setTurnPhase(match, 'MOVING_TOKEN');
-    this.emitVisualEvent(room, {
-      kind: 'TOKEN_MOVED',
-      playerId: player.id,
-      path,
-      speedMultiplier: 1,
-    });
-    this.broadcastSnapshot(room);
-
     const { totalWaitMs } = computeTokenHopTiming(path.length, 1);
-    if (!(await this.waitRoomBeat(room, totalWaitMs, epoch))) return;
+    if (
+      !(await this.emitTokenMovementAndWait(
+        room,
+        match,
+        player,
+        player.position,
+        path,
+        1,
+        totalWaitMs,
+        epoch
+      ))
+    ) {
+      return;
+    }
 
     player.position = finalTile;
     if (passedStart) {
@@ -3813,39 +4011,43 @@ export class OnlineRoomManager {
     const tile = BOARD_TILES[tileIndex];
     if (!tile) return;
 
-    if (tile.kind === TileKind.START) {
-      this.completeTurnAfterAction(room, player);
-      return;
-    }
+    const outcome = classifyTileLandingOutcome({
+      tile,
+      player,
+      players: match.players,
+      properties: match.properties,
+      matchMode: match.matchMode,
+      boardModifiers: match.boardModifiers,
+    });
 
-    if (tile.kind === TileKind.LOST_ISLAND) {
-      this.emitSound(room, 'jailAlert');
-      match.landingCueText = '🏝️ Dạt vào Đảo Hoang! (Bị kẹt tại đảo)';
-      this.broadcastSnapshot(room);
-      if (!(await this.waitRoomBeat(room, 650, epoch))) return;
-      match.landingCueText = null;
+    switch (outcome.kind) {
+      case 'END_TURN':
+        this.completeTurnAfterAction(room, player);
+        return;
 
-      player.position = LOST_ISLAND_TILE_INDEX;
-      player.inJail = true;
-      player.jailTurns = 0;
-      player.doublesStreak = 0;
-      player.pendingWorldTour = false;
-      this.getOrInitPlayerStats(match, player.id).jailVisits += 1;
-      this.addLog(
-        room,
-        `🏝️ ${player.name} dạt vào Đảo Hoang — mắc kẹt tại đảo (đổ đôi, dùng Thẻ Thoát Đảo hoặc nộp ${formatBusinessTourCompact(JAIL_FINE)} để rời đảo)!`,
-        player.color,
-        'negative'
-      );
-      this.completeTurnAfterAction(room, player);
-      return;
-    }
+      case 'LOST_ISLAND':
+        this.emitSound(room, 'jailAlert');
+        match.landingCueText = '🏝️ Dạt vào Đảo Hoang! (Bị kẹt tại đảo)';
+        this.broadcastSnapshot(room);
+        if (!(await this.waitRoomBeat(room, 650, epoch))) return;
+        match.landingCueText = null;
 
-    if (tile.kind === TileKind.WORLD_CHAMPIONSHIPS) {
-      const ownsCity = Object.values(match.properties).some(
-        (pr) => pr.ownerId === player.id && BOARD_TILES[pr.tileIndex]?.kind === TileKind.PROPERTY
-      );
-      if (ownsCity) {
+        player.position = LOST_ISLAND_TILE_INDEX;
+        player.inJail = true;
+        player.jailTurns = 0;
+        player.doublesStreak = 0;
+        player.pendingWorldTour = false;
+        this.getOrInitPlayerStats(match, player.id).jailVisits += 1;
+        this.addLog(
+          room,
+          `🏝️ ${player.name} dạt vào Đảo Hoang — mắc kẹt tại đảo (đổ đôi, dùng Thẻ Thoát Đảo hoặc nộp ${formatBusinessTourCompact(JAIL_FINE)} để rời đảo)!`,
+          player.color,
+          'negative'
+        );
+        this.completeTurnAfterAction(room, player);
+        return;
+
+      case 'CHAMPIONSHIP_SELECT':
         this.addLog(
           room,
           `🏆 ${player.name} dừng tại ${tile.name} — chọn miễn phí 1 thành phố đăng cai (tăng hệ số thuê lũy tiến)!`,
@@ -3862,36 +4064,33 @@ export class OnlineRoomManager {
         this.broadcastSnapshot(room);
         this.scheduleBotTurnIfNeeded(room);
         return;
-      }
-      this.addLog(
-        room,
-        `${player.name} dừng tại ${tile.name} (cần sở hữu ít nhất 1 Thành phố để đăng cai).`,
-        player.color
-      );
-      this.completeTurnAfterAction(room, player);
-      return;
-    }
 
-    if (tile.kind === TileKind.WORLD_TOUR) {
-      this.emitSound(room, 'cardDraw');
-      match.landingCueText = '✈️ Đặt vé Du Lịch Xuyên Việt — Kích hoạt từ lượt tới!';
-      this.broadcastSnapshot(room);
-      if (!(await this.waitRoomBeat(room, 650, epoch))) return;
-      match.landingCueText = null;
-      player.pendingWorldTour = true;
-      this.addLog(
-        room,
-        `✈️ ${player.name} dừng tại ${tile.name} — nhận vé bay vào đầu lượt tiếp theo (phí ${formatBusinessTourCompact(WORLD_TOUR_FEE)})!`,
-        player.color,
-        'highlight'
-      );
-      this.completeTurnAfterAction(room, player);
-      return;
-    }
+      case 'CHAMPIONSHIP_NO_CITY':
+        this.addLog(
+          room,
+          `${player.name} dừng tại ${tile.name} (cần sở hữu ít nhất 1 Thành phố để đăng cai).`,
+          player.color
+        );
+        this.completeTurnAfterAction(room, player);
+        return;
 
-    if (tile.kind === TileKind.TAX) {
-      const tax = calculateTaxAmount(player.id, match.properties);
-      if (tax <= 0) {
+      case 'WORLD_TOUR_READY':
+        this.emitSound(room, 'cardDraw');
+        match.landingCueText = '✈️ Đặt vé Du Lịch Xuyên Việt — Kích hoạt từ lượt tới!';
+        this.broadcastSnapshot(room);
+        if (!(await this.waitRoomBeat(room, 650, epoch))) return;
+        match.landingCueText = null;
+        player.pendingWorldTour = true;
+        this.addLog(
+          room,
+          `✈️ ${player.name} dừng tại ${tile.name} — nhận vé bay vào đầu lượt tiếp theo (phí ${formatBusinessTourCompact(WORLD_TOUR_FEE)})!`,
+          player.color,
+          'highlight'
+        );
+        this.completeTurnAfterAction(room, player);
+        return;
+
+      case 'TAX_EXEMPT':
         this.addLog(
           room,
           `${player.name} dừng tại ${tile.name} nhưng chưa có bất động sản nào — miễn thuế (0K).`,
@@ -3899,33 +4098,30 @@ export class OnlineRoomManager {
         );
         this.completeTurnAfterAction(room, player);
         return;
-      }
-      match.landingCueText = `💸 ${tile.name}: 10% BĐS (-${formatBusinessTourCompact(tax)})`;
-      this.broadcastSnapshot(room);
-      if (!(await this.waitRoomBeat(room, 650, epoch))) return;
-      match.landingCueText = null;
-      this.applyPaymentOrDebt(room, player, tax, null, `${tile.name} (10% BĐS)`);
-      return;
-    }
 
-    if (isPurchasableTile(tile)) {
-      const prop = match.properties[tileIndex];
-      if (!prop || prop.ownerId === null) {
-        const price = tile.price || 0;
-        if (player.cash < price) {
-          match.landingCueText = `🏙️ ${tile.name} — Thiếu tiền mặt (${formatBusinessTourCompact(price)})`;
-          this.broadcastSnapshot(room);
-          if (!(await this.waitRoomBeat(room, 550, epoch))) return;
-          match.landingCueText = null;
-          this.addLog(
-            room,
-            `${player.name} dừng tại ${tile.name} nhưng không đủ ${formatBusinessTourCompact(price)} tiền mặt để mua.`,
-            player.color
-          );
-          this.completeTurnAfterAction(room, player);
-          return;
-        }
-        match.landingCueText = `🏙️ ${tile.name} — Đất trống (${formatBusinessTourCompact(price)})`;
+      case 'TAX_PAY':
+        match.landingCueText = `💸 ${tile.name}: 10% BĐS (-${formatBusinessTourCompact(outcome.amount)})`;
+        this.broadcastSnapshot(room);
+        if (!(await this.waitRoomBeat(room, 650, epoch))) return;
+        match.landingCueText = null;
+        this.applyPaymentOrDebt(room, player, outcome.amount, null, `${tile.name} (10% BĐS)`);
+        return;
+
+      case 'BUY_UNAFFORDABLE':
+        match.landingCueText = `🏙️ ${tile.name} — Thiếu tiền mặt (${formatBusinessTourCompact(outcome.price)})`;
+        this.broadcastSnapshot(room);
+        if (!(await this.waitRoomBeat(room, 550, epoch))) return;
+        match.landingCueText = null;
+        this.addLog(
+          room,
+          `${player.name} dừng tại ${tile.name} nhưng không đủ ${formatBusinessTourCompact(outcome.price)} tiền mặt để mua.`,
+          player.color
+        );
+        this.completeTurnAfterAction(room, player);
+        return;
+
+      case 'BUY_OPPORTUNITY':
+        match.landingCueText = `🏙️ ${tile.name} — Đất trống (${formatBusinessTourCompact(outcome.price)})`;
         this.broadcastSnapshot(room);
         if (!(await this.waitRoomBeat(room, 650, epoch))) return;
         match.landingCueText = null;
@@ -3934,60 +4130,47 @@ export class OnlineRoomManager {
         this.broadcastSnapshot(room);
         this.scheduleBotTurnIfNeeded(room);
         return;
-      }
 
-      if (prop.ownerId === player.id) {
-        const upgradeCheck = canUpgradeProperty(player, tileIndex, match.properties, {
-          isOnTileLanding: true,
-        });
-        if (upgradeCheck.allowed) {
-          this.addLog(
-            room,
-            `${player.name} quay lại đô thị sở hữu ${tile.name} — mở quyền nâng cấp công trình!`,
-            player.color,
-            'highlight'
-          );
-          match.landingCueText = `🏗️ Ghé thăm ${tile.name} — Nâng cấp đô thị!`;
-          this.broadcastSnapshot(room);
-          if (!(await this.waitRoomBeat(room, 650, epoch))) return;
-          match.landingCueText = null;
-          this.setTurnPhase(match, 'UPGRADE_DECISION');
-          this.ensureSubPhaseTimeFloor(match, 18);
-          this.broadcastSnapshot(room);
-          this.scheduleBotTurnIfNeeded(room);
-          return;
-        }
+      case 'OWN_UPGRADE':
         this.addLog(
           room,
-          tile.kind === TileKind.RESORT
+          `${player.name} quay lại đô thị sở hữu ${tile.name} — mở quyền nâng cấp công trình!`,
+          player.color,
+          'highlight'
+        );
+        match.landingCueText = `🏗️ Ghé thăm ${tile.name} — Nâng cấp đô thị!`;
+        this.broadcastSnapshot(room);
+        if (!(await this.waitRoomBeat(room, 650, epoch))) return;
+        match.landingCueText = null;
+        this.setTurnPhase(match, 'UPGRADE_DECISION');
+        this.ensureSubPhaseTimeFloor(match, 18);
+        this.broadcastSnapshot(room);
+        this.scheduleBotTurnIfNeeded(room);
+        return;
+
+      case 'OWN_NO_UPGRADE':
+        this.addLog(
+          room,
+          outcome.isResort
             ? `${player.name} dừng nghỉ dưỡng tại khu du lịch sở hữu ${tile.name}.`
             : `${player.name} dừng tại đô thị sở hữu ${tile.name}.`,
           player.color
         );
         this.completeTurnAfterAction(room, player);
         return;
-      }
 
-      const owner = match.players.find((p) => p.id === prop.ownerId && !p.bankrupt);
-      if (!owner) {
-        this.completeTurnAfterAction(room, player);
-        return;
-      }
-
-      if (match.matchMode === 'TEAMS_2V2' && areTeammates(player, owner)) {
+      case 'TEAMMATE_SAFE':
         this.addLog(
           room,
-          `🤝 ${player.name} ghé thăm ${tile.name} của đồng đội ${owner.name} — Miễn tiền thuê!`,
+          `🤝 ${player.name} ghé thăm ${tile.name} của đồng đội ${outcome.owner.name} — Miễn tiền thuê!`,
           player.color,
           'positive'
         );
         this.completeTurnAfterAction(room, player);
         return;
-      }
 
-      const wasOutage = Boolean(match.boardModifiers.outageTileIndices?.includes(tileIndex));
-      if (wasOutage) {
-        match.boardModifiers = clearTileOutage(match.boardModifiers, tileIndex);
+      case 'OPPONENT_OUTAGE':
+        match.boardModifiers = outcome.nextModifiers;
         match.lastRentPaid = 0;
         match.landingCueText = `⚡ ${tile.name} đang mất điện — Miễn phí thuê (0K)!`;
         this.broadcastSnapshot(room);
@@ -3999,16 +4182,7 @@ export class OnlineRoomManager {
           player.color,
           'positive'
         );
-        if (
-          canBuyoutProperty(
-            player,
-            tileIndex,
-            match.properties,
-            match.boardModifiers,
-            match.players,
-            match.matchMode
-          ).allowed
-        ) {
+        if (outcome.canOfferBuyout) {
           this.setTurnPhase(match, 'BUYOUT_DECISION');
           this.ensureSubPhaseTimeFloor(match, 18);
           this.broadcastSnapshot(room);
@@ -4017,46 +4191,36 @@ export class OnlineRoomManager {
         }
         this.completeTurnAfterAction(room, player);
         return;
+
+      case 'OPPONENT_RENT':
+        match.lastRentPaid = outcome.rent;
+        match.landingCueText = `🏨 Đất của ${outcome.owner.name}: ${tile.name} (-${formatBusinessTourCompact(outcome.rent)})`;
+        this.broadcastSnapshot(room);
+        if (!(await this.waitRoomBeat(room, 650, epoch))) return;
+        match.landingCueText = null;
+        this.applyPaymentOrDebt(room, player, outcome.rent, outcome.owner.id, tile.name, tileIndex);
+        return;
+
+      case 'CHANCE_CARD': {
+        match.landingCueText = '🍀 Ô Cơ Hội — Đang rút thẻ sự kiện...';
+        this.broadcastSnapshot(room);
+        if (!(await this.waitRoomBeat(room, 750, epoch))) return;
+        match.landingCueText = null;
+
+        if (match.chanceDeck.length === 0) {
+          match.chanceDeck = shuffleCards(CHANCE_CARDS);
+        }
+        const card = match.chanceDeck.pop()!;
+        this.emitSound(room, 'cardDraw');
+        this.addLog(room, `${player.name} rút thẻ ${tile.name}: "${card.title}"`, player.color, 'highlight');
+        match.drawnCard = card;
+        this.setTurnPhase(match, 'CARD_REVEAL');
+        this.ensureSubPhaseTimeFloor(match, 18);
+        this.broadcastSnapshot(room);
+        this.scheduleBotTurnIfNeeded(room);
+        return;
       }
-
-      const rent = calculateRent(
-        tileIndex,
-        match.properties,
-        match.boardModifiers,
-        match.players,
-        match.matchMode,
-        player.id
-      );
-      match.lastRentPaid = rent;
-      match.landingCueText = `🏨 Đất của ${owner.name}: ${tile.name} (-${formatBusinessTourCompact(rent)})`;
-      this.broadcastSnapshot(room);
-      if (!(await this.waitRoomBeat(room, 650, epoch))) return;
-      match.landingCueText = null;
-      this.applyPaymentOrDebt(room, player, rent, owner.id, tile.name, tileIndex);
-      return;
     }
-
-    if (tile.kind === TileKind.CHANCE) {
-      match.landingCueText = '🍀 Ô Cơ Hội — Đang rút thẻ sự kiện...';
-      this.broadcastSnapshot(room);
-      if (!(await this.waitRoomBeat(room, 750, epoch))) return;
-      match.landingCueText = null;
-
-      if (match.chanceDeck.length === 0) {
-        match.chanceDeck = shuffleCards(CHANCE_CARDS);
-      }
-      const card = match.chanceDeck.pop()!;
-      this.emitSound(room, 'cardDraw');
-      this.addLog(room, `${player.name} rút thẻ ${tile.name}: "${card.title}"`, player.color, 'highlight');
-      match.drawnCard = card;
-      this.setTurnPhase(match, 'CARD_REVEAL');
-      this.ensureSubPhaseTimeFloor(match, 18);
-      this.broadcastSnapshot(room);
-      this.scheduleBotTurnIfNeeded(room);
-      return;
-    }
-
-    this.completeTurnAfterAction(room, player);
   }
 
   private applyPaymentOrDebt(
@@ -4458,19 +4622,20 @@ export class OnlineRoomManager {
     );
 
     this.setTurnPhase(match, 'MOVING_TOKEN');
-    if (path.length > 0) {
-      this.emitVisualEvent(room, {
-        kind: 'TOKEN_MOVED',
-        playerId: player.id,
+    const waitMs = path.length > 0 ? computeTokenHopTiming(path.length, 1.25).totalWaitMs : 0;
+    if (
+      !(await this.emitTokenMovementAndWait(
+        room,
+        match,
+        player,
+        player.position,
         path,
-        speedMultiplier: 1.25,
-      });
-    }
-    this.broadcastSnapshot(room);
-
-    if (path.length > 0) {
-      const { totalWaitMs } = computeTokenHopTiming(path.length, 1.25);
-      if (!(await this.waitRoomBeat(room, totalWaitMs, epoch))) return;
+        1.25,
+        waitMs,
+        epoch
+      ))
+    ) {
+      return;
     }
 
     player.position = targetTile;
@@ -4511,24 +4676,25 @@ export class OnlineRoomManager {
     } else if (eff.type === 'PAY_CASH') {
       this.applyPaymentOrDebt(room, player, eff.amount, null, card.title);
     } else if (eff.type === 'COLLECT_FROM_ALL') {
-      let collected = 0;
-      const debtQueue: PendingDebt[] = [];
-      for (const opp of match.players) {
-        if (opp.id === player.id || opp.bankrupt) continue;
-        if (match.matchMode === 'TEAMS_2V2' && areTeammates(player, opp)) continue;
+      const plan = buildCollectFromAllDebtQueue({
+        collector: player,
+        players: match.players,
+        properties: match.properties,
+        matchMode: match.matchMode,
+        amountEach: eff.amountEach,
+        reason: card.title,
+      });
 
-        if (opp.cash >= eff.amountEach) {
-          opp.cash -= eff.amountEach;
-          collected += eff.amountEach;
-          continue;
+      for (const ded of plan.immediateDeductions) {
+        const opp = match.players.find((p) => p.id === ded.playerId);
+        if (opp) {
+          opp.cash -= ded.amount;
         }
+      }
 
-        const ownedCount = Object.values(match.properties).filter(
-          (pr) => pr.ownerId === opp.id
-        ).length;
-        if (ownedCount === 0) {
-          const leftover = Math.max(0, opp.cash);
-          collected += leftover;
+      for (const b of plan.instantBankrupts) {
+        const opp = match.players.find((p) => p.id === b.playerId);
+        if (opp) {
           opp.cash = 0;
           opp.bankrupt = true;
           opp.inJail = false;
@@ -4537,33 +4703,27 @@ export class OnlineRoomManager {
           opp.pendingWorldTour = false;
           this.addLog(
             room,
-            `💸 ${opp.name} không đủ ${formatBusinessTourCompact(eff.amountEach)} (${card.title}) và không còn BĐS — tự động phá sản (nộp ${formatBusinessTourCompact(leftover)})!`,
+            `💸 ${opp.name} không đủ ${formatBusinessTourCompact(eff.amountEach)} (${card.title}) và không còn BĐS — tự động phá sản (nộp ${formatBusinessTourCompact(b.leftoverCash)})!`,
             opp.color,
             'negative'
           );
-        } else {
-          debtQueue.push({
-            amount: eff.amountEach,
-            creditorId: player.id,
-            debtorId: opp.id,
-            reason: card.title,
-          });
         }
       }
 
-      player.cash += collected;
-      if (collected > 0) {
+      player.cash += plan.totalCollected;
+      if (plan.totalCollected > 0) {
         this.emitSound(room, 'cashGain');
       }
       this.addLog(
         room,
-        `${player.name} nhận quà mừng tổng cộng +${formatBusinessTourCompact(collected)} từ các đối thủ!`,
+        `${player.name} nhận quà mừng tổng cộng +${formatBusinessTourCompact(plan.totalCollected)} từ các đối thủ!`,
         player.color,
         'positive'
       );
 
       if (this.checkVictory(room)) return;
 
+      const debtQueue = [...plan.debtQueue];
       if (debtQueue.length > 0) {
         const firstDebt = debtQueue.shift()!;
         const debtorIdx = match.players.findIndex((p) => p.id === firstDebt.debtorId);
@@ -4595,14 +4755,20 @@ export class OnlineRoomManager {
     } else if (eff.type === 'GO_TO_JAIL') {
       this.emitSound(room, 'jailAlert');
       this.setTurnPhase(match, 'MOVING_TOKEN');
-      this.emitVisualEvent(room, {
-        kind: 'TOKEN_MOVED',
-        playerId: player.id,
-        path: [LOST_ISLAND_TILE_INDEX],
-        speedMultiplier: 1,
-      });
-      this.broadcastSnapshot(room);
-      if (!(await this.waitRoomBeat(room, 650, epoch))) return;
+      if (
+        !(await this.emitTokenMovementAndWait(
+          room,
+          match,
+          player,
+          player.position,
+          [LOST_ISLAND_TILE_INDEX],
+          1,
+          650,
+          epoch
+        ))
+      ) {
+        return;
+      }
       player.position = LOST_ISLAND_TILE_INDEX;
       player.inJail = true;
       player.jailTurns = 0;
@@ -4613,18 +4779,20 @@ export class OnlineRoomManager {
     } else if (eff.type === 'MOVE_TO') {
       const { path, passedStart } = computePathToTile(player.position, eff.targetTile, eff.collectStart);
       this.setTurnPhase(match, 'MOVING_TOKEN');
-      if (path.length > 0) {
-        this.emitVisualEvent(room, {
-          kind: 'TOKEN_MOVED',
-          playerId: player.id,
+      const waitMs = path.length > 0 ? computeTokenHopTiming(path.length, 1).totalWaitMs : 0;
+      if (
+        !(await this.emitTokenMovementAndWait(
+          room,
+          match,
+          player,
+          player.position,
           path,
-          speedMultiplier: 1,
-        });
-      }
-      this.broadcastSnapshot(room);
-      if (path.length > 0) {
-        const { totalWaitMs } = computeTokenHopTiming(path.length, 1);
-        if (!(await this.waitRoomBeat(room, totalWaitMs, epoch))) return;
+          1,
+          waitMs,
+          epoch
+        ))
+      ) {
+        return;
       }
       player.position = eff.targetTile;
       if (passedStart) {
@@ -4660,18 +4828,20 @@ export class OnlineRoomManager {
     } else if (eff.type === 'GO_TO_WORLD_TOUR') {
       const { path, passedStart } = computePathToTile(player.position, WORLD_TOUR_TILE_INDEX, true);
       this.setTurnPhase(match, 'MOVING_TOKEN');
-      if (path.length > 0) {
-        this.emitVisualEvent(room, {
-          kind: 'TOKEN_MOVED',
-          playerId: player.id,
+      const waitMs = path.length > 0 ? computeTokenHopTiming(path.length, 1).totalWaitMs : 0;
+      if (
+        !(await this.emitTokenMovementAndWait(
+          room,
+          match,
+          player,
+          player.position,
           path,
-          speedMultiplier: 1,
-        });
-      }
-      this.broadcastSnapshot(room);
-      if (path.length > 0) {
-        const { totalWaitMs } = computeTokenHopTiming(path.length, 1);
-        if (!(await this.waitRoomBeat(room, totalWaitMs, epoch))) return;
+          1,
+          waitMs,
+          epoch
+        ))
+      ) {
+        return;
       }
       player.position = WORLD_TOUR_TILE_INDEX;
       if (passedStart) {
@@ -5192,6 +5362,7 @@ export class OnlineRoomManager {
     match.matchWinnerResult = result;
     this.setTurnPhase(match, 'GAME_OVER');
     room.status = 'gameover';
+    room.lastActivityAt = Date.now();
     match.postMatchAwards = computePostMatchAwards(match.players, match.statsByPlayerId);
 
     if (match.matchMode === 'TEAMS_2V2') {
@@ -5242,7 +5413,7 @@ export class OnlineRoomManager {
     const participatingHumans = room.humans.filter(
       (h) => !h.explicitlyLeft && h.playerId !== null
     );
-    const humanCount = participatingHumans.length;
+    const uniqueHumanCount = countUniqueHumanParticipants(participatingHumans);
 
     if (this.accountStore && participatingHumans.some((h) => h.accountId)) {
       const ffaRanked =
@@ -5258,6 +5429,19 @@ export class OnlineRoomManager {
               result.effectiveCashByPlayerId
             );
       const winningTeamId = result.winningTeamId ?? result.winner.teamId;
+
+      const bestByAccount = new Map<
+        string,
+        {
+          participantId: string;
+          accountId: string;
+          rankIndex: number;
+          isTeamMode: boolean;
+          isTeamWinner: boolean;
+          awardsCount: number;
+          wonMatch: boolean;
+        }
+      >();
 
       for (const h of participatingHumans) {
         if (!h.accountId || h.playerId === null) continue;
@@ -5278,15 +5462,37 @@ export class OnlineRoomManager {
         const wonMatch = isTeamMode ? isTeamWinner : rankIndex === 0;
         const awardsCount = match.postMatchAwards.filter((a) => a.playerId === h.playerId).length;
 
-        void this.settleParticipantMatchCoins(room, match, matchKey, h.participantId, h.accountId, {
-          turnCount: match.turnCount,
-          rankIndex,
-          isTeamMode,
-          isTeamWinner,
-          humanCount,
-          awardsCount,
-          wonMatch,
-        });
+        const prev = bestByAccount.get(h.accountId);
+        if (!prev || rankIndex < prev.rankIndex) {
+          bestByAccount.set(h.accountId, {
+            participantId: h.participantId,
+            accountId: h.accountId,
+            rankIndex,
+            isTeamMode,
+            isTeamWinner,
+            awardsCount,
+            wonMatch,
+          });
+        }
+      }
+
+      for (const entry of bestByAccount.values()) {
+        void this.settleParticipantMatchCoins(
+          room,
+          match,
+          matchKey,
+          entry.participantId,
+          entry.accountId,
+          {
+            turnCount: match.turnCount,
+            rankIndex: entry.rankIndex,
+            isTeamMode: entry.isTeamMode,
+            isTeamWinner: entry.isTeamWinner,
+            humanCount: uniqueHumanCount,
+            awardsCount: entry.awardsCount,
+            wonMatch: entry.wonMatch,
+          }
+        );
       }
     }
   }
@@ -5585,61 +5791,77 @@ export class OnlineRoomManager {
     match: MatchRecord,
     active: PlayerState
   ): void {
-    const phase = match.turnPhase;
-    if (phase === 'AWAIT_ROLL') {
-      match.turnTimeLeft = 15;
-      this.executeAction(room, { kind: 'ROLL_DICE' });
-    } else if (phase === 'REROLL_DECISION') {
-      const isThirdDouble =
-        !active.inJail &&
-        Boolean(match.lastDice) &&
-        match.lastDice![0] === match.lastDice![1] &&
-        active.doublesStreak >= 2;
-      active.doublesStreak = 0;
-      match.turnTimeLeft = 15;
-      void this.performConfirmRollMove(room, room.matchEpoch, true, isThirdDouble);
-    } else if (phase === 'BUY_DECISION') {
-      active.doublesStreak = 0;
-      this.executeAction(room, { kind: 'SKIP_BUY' });
-    } else if (phase === 'UPGRADE_DECISION') {
-      active.doublesStreak = 0;
-      this.executeAction(room, { kind: 'SKIP_UPGRADE' });
-    } else if (phase === 'BUYOUT_DECISION') {
-      active.doublesStreak = 0;
-      this.executeAction(room, { kind: 'SKIP_BUYOUT' });
-    } else if (phase === 'CHAMPIONSHIP_SELECTION') {
-      active.doublesStreak = 0;
-      this.executeAction(room, { kind: 'SKIP_CHAMPIONSHIP' });
-    } else if (phase === 'WORLD_TOUR') {
-      active.doublesStreak = 0;
-      match.turnTimeLeft = 15;
-      this.executeAction(room, { kind: 'SKIP_WORLD_TOUR' });
-    } else if (phase === 'CARD_REVEAL') {
-      active.doublesStreak = 0;
-      match.turnTimeLeft = 15;
-      this.executeAction(room, { kind: 'CONFIRM_CARD' });
-    } else if (phase === 'CARD_TARGET_SELECTION') {
-      active.doublesStreak = 0;
-      this.executeAction(room, { kind: 'SKIP_TACTICAL_CARD' });
-    } else if (phase === 'DEBT_RESOLUTION' && match.pendingDebt) {
-      active.doublesStreak = 0;
-      match.turnTimeLeft = 15;
-      const cashNeeded = Math.max(0, match.pendingDebt.amount - Math.max(0, active.cash));
-      const plan = computeOptimalAutoSale(
-        active.id,
-        cashNeeded,
-        match.properties,
-        match.boardModifiers,
-        match.players,
-        match.matchMode
-      );
-      if (!plan.sufficient) {
-        this.executeAction(room, { kind: 'DECLARE_BANKRUPTCY' });
-      } else {
-        this.executeAction(room, {
-          kind: 'SELL_AND_PAY_DEBT',
-          tileIndicesToSell: plan.tileIndicesToSell,
-        });
+    const decision = resolvePhaseTimeoutDefaultDecision(match.turnPhase);
+    if (!decision) return;
+
+    switch (decision) {
+      case 'ROLL_DICE':
+        match.turnTimeLeft = 15;
+        this.executeAction(room, { kind: 'ROLL_DICE' });
+        break;
+      case 'CONFIRM_ROLL_MOVE': {
+        const isThirdDouble =
+          !active.inJail &&
+          Boolean(match.lastDice) &&
+          match.lastDice![0] === match.lastDice![1] &&
+          active.doublesStreak >= 2;
+        active.doublesStreak = 0;
+        match.turnTimeLeft = 15;
+        void this.performConfirmRollMove(room, room.matchEpoch, true, isThirdDouble);
+        break;
+      }
+      case 'SKIP_BUY':
+        active.doublesStreak = 0;
+        this.executeAction(room, { kind: 'SKIP_BUY' });
+        break;
+      case 'SKIP_UPGRADE':
+        active.doublesStreak = 0;
+        this.executeAction(room, { kind: 'SKIP_UPGRADE' });
+        break;
+      case 'SKIP_BUYOUT':
+        active.doublesStreak = 0;
+        this.executeAction(room, { kind: 'SKIP_BUYOUT' });
+        break;
+      case 'SKIP_CHAMPIONSHIP':
+        active.doublesStreak = 0;
+        this.executeAction(room, { kind: 'SKIP_CHAMPIONSHIP' });
+        break;
+      case 'SKIP_WORLD_TOUR':
+        active.doublesStreak = 0;
+        match.turnTimeLeft = 15;
+        this.executeAction(room, { kind: 'SKIP_WORLD_TOUR' });
+        break;
+      case 'CONFIRM_CARD':
+        active.doublesStreak = 0;
+        match.turnTimeLeft = 15;
+        this.executeAction(room, { kind: 'CONFIRM_CARD' });
+        break;
+      case 'SKIP_TACTICAL_CARD':
+        active.doublesStreak = 0;
+        this.executeAction(room, { kind: 'SKIP_TACTICAL_CARD' });
+        break;
+      case 'AUTO_RESOLVE_DEBT': {
+        if (!match.pendingDebt) return;
+        active.doublesStreak = 0;
+        match.turnTimeLeft = 15;
+        const cashNeeded = Math.max(0, match.pendingDebt.amount - Math.max(0, active.cash));
+        const plan = computeOptimalAutoSale(
+          active.id,
+          cashNeeded,
+          match.properties,
+          match.boardModifiers,
+          match.players,
+          match.matchMode
+        );
+        if (!plan.sufficient) {
+          this.executeAction(room, { kind: 'DECLARE_BANKRUPTCY' });
+        } else {
+          this.executeAction(room, {
+            kind: 'SELL_AND_PAY_DEBT',
+            tileIndicesToSell: plan.tileIndicesToSell,
+          });
+        }
+        break;
       }
     }
   }
@@ -5710,10 +5932,43 @@ export class OnlineRoomManager {
     }
   }
 
+  private evictIdleRoom(room: RoomRecord): void {
+    for (const h of room.humans) {
+      if (h.connected && h.clientId && !h.explicitlyLeft) {
+        this.sendError(
+          h.clientId,
+          'ROOM_EXPIRED',
+          'Phòng chơi đã tự động đóng do không hoạt động.'
+        );
+        this.clearClientTracking(h.clientId);
+      }
+    }
+    for (const s of room.spectators) {
+      if (s.connected && s.clientId) {
+        this.sendError(
+          s.clientId,
+          'ROOM_EXPIRED',
+          'Phòng chơi đã tự động đóng do không hoạt động.'
+        );
+        this.clearClientTracking(s.clientId);
+      }
+    }
+    this.clearRoomTimers(room);
+    this.rooms.delete(room.roomCode);
+  }
+
   public tickOneSecond(): void {
     if (this.disposed) return;
     const now = Date.now();
-    for (const room of this.rooms.values()) {
+    for (const room of Array.from(this.rooms.values())) {
+      if (
+        (room.status === 'lobby' && now - room.lastActivityAt >= this.maxLobbyIdleMs) ||
+        (room.status === 'gameover' && now - room.lastActivityAt >= this.maxGameoverIdleMs)
+      ) {
+        this.evictIdleRoom(room);
+        continue;
+      }
+
       const spectatorEvicted = this.evictStaleSpectators(room, now);
 
       if (room.status === 'lobby' || room.status === 'gameover') {

@@ -46,13 +46,32 @@ function isCacheableStaticAsset(url) {
     p.startsWith('/assets/') ||
     p.startsWith('/icons/') ||
     p.endsWith('.glb') ||
+    p.endsWith('.gltf') ||
     p.endsWith('.woff2') ||
     p.endsWith('.woff') ||
     p.endsWith('.png') ||
+    p.endsWith('.jpg') ||
+    p.endsWith('.webp') ||
     p.endsWith('.svg') ||
     p.endsWith('.js') ||
+    p.endsWith('.mjs') ||
     p.endsWith('.css')
   );
+}
+
+function isValidStaticAssetResponse(url, res) {
+  if (!res || res.status !== 200) return false;
+  if (res.type && res.type !== 'basic' && res.type !== 'cors') {
+    return false;
+  }
+  const contentType =
+    res.headers && typeof res.headers.get === 'function'
+      ? String(res.headers.get('content-type') || '').toLowerCase()
+      : '';
+  if (!url.pathname.endsWith('.html') && contentType.includes('text/html')) {
+    return false;
+  }
+  return true;
 }
 
 self.addEventListener('fetch', (event) => {
@@ -70,9 +89,15 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          if (res && res.ok && url.search === '') {
-            const copy = res.clone();
-            caches.open(SHELL_CACHE).then((cache) => cache.put('/', copy)).catch(() => {});
+          if (res && res.status === 200 && url.search === '') {
+            const ct =
+              res.headers && typeof res.headers.get === 'function'
+                ? String(res.headers.get('content-type') || '').toLowerCase()
+                : '';
+            if (!ct || ct.includes('text/html')) {
+              const copy = res.clone();
+              caches.open(SHELL_CACHE).then((cache) => cache.put('/', copy)).catch(() => {});
+            }
           }
           return res;
         })
@@ -81,20 +106,27 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static models, icons, fonts, and hashed bundles: stale-while-revalidate / cache-first
+  // Static models, icons, fonts, and hashed bundles: validate MIME before caching
   if (isCacheableStaticAsset(url)) {
     event.respondWith(
       caches.open(ASSET_CACHE).then((cache) =>
         cache.match(req).then((cached) => {
+          const validCached =
+            cached && isValidStaticAssetResponse(url, cached) ? cached : undefined;
+          if (cached && !validCached) {
+            cache.delete(req).catch(() => {});
+          }
           const networkFetch = fetch(req)
             .then((res) => {
-              if (res && res.ok) {
+              if (isValidStaticAssetResponse(url, res)) {
                 cache.put(req, res.clone()).catch(() => {});
+              } else {
+                cache.delete(req).catch(() => {});
               }
               return res;
             })
-            .catch(() => cached);
-          return cached || networkFetch;
+            .catch(() => validCached || Response.error());
+          return validCached || networkFetch;
         })
       )
     );
