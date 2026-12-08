@@ -6,16 +6,25 @@ import {
   createManagedGsapTimeline,
   ManagedVisualTimeline,
 } from './animationDirector';
+import { mergeGroupMeshesByMaterial } from './models';
 
 export const POOL_TAUNT_SLOTS = 4;
 
 const TILE_SURFACE_Y = 0.44;
+const PROJ_BASE_SCALE = 1.32;
 const TAUNT_KINDS: ReadonlyArray<BoardTauntKind> = [
   'slipper',
   'tomato',
   'confetti',
   'cash_stack',
 ];
+
+const IMPACT_RING_COLORS: Record<BoardTauntKind, number> = {
+  slipper: 0x0284c7,
+  tomato: 0xdc2626,
+  confetti: 0xf59e0b,
+  cash_stack: 0x10b981,
+};
 
 export interface CreateTauntProjectilePoolOptions {
   scene: THREE.Scene;
@@ -30,7 +39,8 @@ export interface TauntProjectilePool {
     fromX: number,
     fromZ: number,
     toX: number,
-    toZ: number
+    toZ: number,
+    onImpact?: () => void
   ): void;
   cancelAll(): void;
   dispose(): void;
@@ -43,8 +53,13 @@ interface TauntSlot {
   projGroups: Record<BoardTauntKind, THREE.Group>;
   tomatoBurstGroup: THREE.Group;
   tomatoDrops: THREE.Mesh[];
+  tomatoSplatMesh: THREE.Mesh;
   confettiBurstGroup: THREE.Group;
   confettiChips: THREE.Mesh[];
+  cashBurstGroup: THREE.Group;
+  cashBills: THREE.Mesh[];
+  impactRingMesh: THREE.Mesh;
+  impactRingMat: THREE.MeshBasicMaterial;
   active: boolean;
   runToken: number;
   timeline: ManagedVisualTimeline | null;
@@ -87,40 +102,85 @@ export function createTauntProjectilePool(
   };
 
   // Shared geometries & materials for the 4 BoardTauntKind variants
-  // 1. Slipper (Dép tổ ong)
-  const slipperSoleGeo = trackGeo(new THREE.BoxGeometry(0.32, 0.055, 0.4));
-  const slipperCapGeo = trackGeo(new THREE.CylinderGeometry(0.16, 0.16, 0.055, 10));
-  const slipperStrapGeo = trackGeo(
-    new THREE.TorusGeometry(0.145, 0.042, 6, 10, Math.PI)
-  );
-  const slipperHoleGeo = trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.024, 6));
+  // Build pre-merged prototype slices once so all 4 slots share identical batched BufferGeometries
+  const buildMergedSlices = (
+    populate: (proto: THREE.Group) => THREE.BufferGeometry[]
+  ): Array<{ geo: THREE.BufferGeometry; mat: THREE.Material }> => {
+    const proto = new THREE.Group();
+    const tempGeos = populate(proto);
+    mergeGroupMeshesByMaterial(proto, undefined, { bakeSingleMeshes: true });
+    const slices: Array<{ geo: THREE.BufferGeometry; mat: THREE.Material }> = [];
+    proto.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && !Array.isArray(obj.material) && obj.geometry) {
+        trackGeo(obj.geometry);
+        slices.push({ geo: obj.geometry, mat: obj.material });
+      }
+    });
+    for (const tg of tempGeos) {
+      if (!slices.some((s) => s.geo === tg)) {
+        tg.dispose();
+      }
+    }
+    return slices;
+  };
+
+  // 1. Slipper (Dép tổ ong xanh cổ điển)
   const slipperSoleMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xf4efe0,
-      roughness: 0.65,
+      color: 0x38bdf8,
+      roughness: 0.58,
       metalness: 0.05,
     })
   );
   const slipperStrapMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      roughness: 0.55,
+      color: 0x0284c7,
+      roughness: 0.5,
       metalness: 0.05,
     })
   );
   const slipperHoleMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x334155,
+      color: 0x0c4a6e,
       roughness: 0.85,
       metalness: 0.02,
     })
   );
+  const slipperSlices = buildMergedSlices((proto) => {
+    const slipperSoleGeo = new THREE.BoxGeometry(0.32, 0.055, 0.4);
+    const slipperCapGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.055, 10);
+    const slipperStrapGeo = new THREE.TorusGeometry(0.145, 0.042, 6, 10, Math.PI);
+    const slipperHoleGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.024, 6);
+    addStaticMesh(proto, slipperSoleGeo, slipperSoleMat);
+    const toeCap = addStaticMesh(proto, slipperCapGeo, slipperSoleMat);
+    toeCap.position.set(0, 0, 0.2);
+    const heelCap = addStaticMesh(proto, slipperCapGeo, slipperSoleMat);
+    heelCap.position.set(0, 0, -0.2);
+    const strap = addStaticMesh(proto, slipperStrapGeo, slipperStrapMat);
+    strap.position.set(0, 0.02, 0.04);
+    strap.scale.set(1.02, 0.72, 2.0);
+    for (const [hx, hz] of [
+      [-0.055, -0.02],
+      [0.055, -0.02],
+      [-0.055, 0.09],
+      [0.055, 0.09],
+    ] as const) {
+      const hole = addStaticMesh(proto, slipperHoleGeo, slipperHoleMat);
+      hole.position.set(hx, 0.132, hz);
+    }
+    return [slipperSoleGeo, slipperCapGeo, slipperStrapGeo, slipperHoleGeo];
+  });
 
-  // 2. Tomato (Cà chua + giọt vỡ)
-  const tomatoBodyGeo = trackGeo(new THREE.SphereGeometry(0.22, 10, 8));
-  const tomatoCalyxGeo = trackGeo(new THREE.ConeGeometry(0.09, 0.06, 5));
-  const tomatoStemGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.024, 0.09, 5));
+  // 2. Tomato (Cà chua + giọt vỡ + vệt nước bẹp)
   const tomatoDropGeo = trackGeo(new THREE.SphereGeometry(0.065, 6, 5));
+  const tomatoSplatGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.36, 0.028, 12));
+  const tomatoSplatMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xdc2626,
+      roughness: 0.25,
+      metalness: 0.02,
+    })
+  );
   const tomatoRedMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xef4444,
@@ -135,6 +195,19 @@ export function createTauntProjectilePool(
       metalness: 0.04,
     })
   );
+  const tomatoSlices = buildMergedSlices((proto) => {
+    const tomatoBodyGeo = new THREE.SphereGeometry(0.22, 10, 8);
+    const tomatoCalyxGeo = new THREE.ConeGeometry(0.09, 0.06, 5);
+    const tomatoStemGeo = new THREE.CylinderGeometry(0.018, 0.024, 0.09, 5);
+    const tomatoBody = addStaticMesh(proto, tomatoBodyGeo, tomatoRedMat);
+    tomatoBody.scale.set(1, 0.82, 1);
+    const calyx = addStaticMesh(proto, tomatoCalyxGeo, tomatoGreenMat);
+    calyx.position.set(0, 0.18, 0);
+    calyx.rotation.x = Math.PI;
+    const stem = addStaticMesh(proto, tomatoStemGeo, tomatoGreenMat);
+    stem.position.set(0, 0.23, 0);
+    return [tomatoBodyGeo, tomatoCalyxGeo, tomatoStemGeo];
+  });
 
   // 3. Confetti (Pháo giấy + mảnh sắc màu)
   const confettiConeGeo = trackGeo(new THREE.ConeGeometry(0.14, 0.36, 8));
@@ -157,9 +230,6 @@ export function createTauntProjectilePool(
   );
 
   // 4. Cash Stack (Cọc tiền buộc đai vàng)
-  const cashBlockGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.14, 0.24));
-  const cashBandGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.152, 0.25));
-  const cashTopBillGeo = trackGeo(new THREE.BoxGeometry(0.4, 0.018, 0.22));
   const cashGreenMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x22c55e,
@@ -181,48 +251,46 @@ export function createTauntProjectilePool(
       metalness: 0.45,
     })
   );
+  const cashBurstBillGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.014, 0.1));
+  const impactRingGeo = trackGeo(new THREE.RingGeometry(0.18, 0.34, 20));
+  impactRingGeo.rotateX(-Math.PI / 2);
+  const cashSlices = buildMergedSlices((proto) => {
+    const cashBlockGeo = new THREE.BoxGeometry(0.42, 0.14, 0.24);
+    const cashBandGeo = new THREE.BoxGeometry(0.11, 0.152, 0.25);
+    const cashTopBillGeo = new THREE.BoxGeometry(0.4, 0.018, 0.22);
+    addStaticMesh(proto, cashBlockGeo, cashGreenMat);
+    addStaticMesh(proto, cashBandGeo, cashBandMat);
+    const topBillA = addStaticMesh(proto, cashTopBillGeo, cashDarkGreenMat);
+    topBillA.position.set(0, 0.082, 0);
+    topBillA.rotation.y = 0.13;
+    const topBillB = addStaticMesh(proto, cashTopBillGeo, cashGreenMat);
+    topBillB.position.set(0, 0.095, 0);
+    topBillB.rotation.y = -0.11;
+    return [cashBlockGeo, cashBandGeo, cashTopBillGeo];
+  });
 
   const buildSlot = (): TauntSlot => {
     const root = new THREE.Group();
     root.visible = false;
     scene.add(root);
 
-    // Slipper variant
+    // Slipper variant (3 merged meshes sharing cached prototype geometries)
     const slipperGroup = new THREE.Group();
     slipperGroup.visible = false;
     const slipperProj = new THREE.Group();
-    addStaticMesh(slipperProj, slipperSoleGeo, slipperSoleMat);
-    const toeCap = addStaticMesh(slipperProj, slipperCapGeo, slipperSoleMat);
-    toeCap.position.set(0, 0, 0.2);
-    const heelCap = addStaticMesh(slipperProj, slipperCapGeo, slipperSoleMat);
-    heelCap.position.set(0, 0, -0.2);
-    const strap = addStaticMesh(slipperProj, slipperStrapGeo, slipperStrapMat);
-    strap.position.set(0, 0.02, 0.04);
-    strap.scale.set(1.02, 0.72, 2.0);
-    const holeOffsets: Array<[number, number]> = [
-      [-0.055, -0.02],
-      [0.055, -0.02],
-      [-0.055, 0.09],
-      [0.055, 0.09],
-    ];
-    for (const [hx, hz] of holeOffsets) {
-      const hole = addStaticMesh(slipperProj, slipperHoleGeo, slipperHoleMat);
-      hole.position.set(hx, 0.132, hz);
+    for (const s of slipperSlices) {
+      addStaticMesh(slipperProj, s.geo, s.mat);
     }
     slipperGroup.add(slipperProj);
     root.add(slipperGroup);
 
-    // Tomato variant
+    // Tomato variant (2 merged meshes sharing cached prototype geometries)
     const tomatoGroup = new THREE.Group();
     tomatoGroup.visible = false;
     const tomatoProj = new THREE.Group();
-    const tomatoBody = addStaticMesh(tomatoProj, tomatoBodyGeo, tomatoRedMat);
-    tomatoBody.scale.set(1, 0.82, 1);
-    const calyx = addStaticMesh(tomatoProj, tomatoCalyxGeo, tomatoGreenMat);
-    calyx.position.set(0, 0.18, 0);
-    calyx.rotation.x = Math.PI;
-    const stem = addStaticMesh(tomatoProj, tomatoStemGeo, tomatoGreenMat);
-    stem.position.set(0, 0.23, 0);
+    for (const s of tomatoSlices) {
+      addStaticMesh(tomatoProj, s.geo, s.mat);
+    }
     tomatoGroup.add(tomatoProj);
 
     const tomatoBurstGroup = new THREE.Group();
@@ -232,6 +300,8 @@ export function createTauntProjectilePool(
       const drop = addStaticMesh(tomatoBurstGroup, tomatoDropGeo, tomatoRedMat);
       tomatoDrops.push(drop);
     }
+    const tomatoSplatMesh = addStaticMesh(tomatoBurstGroup, tomatoSplatGeo, tomatoSplatMat);
+    tomatoSplatMesh.position.set(0, -0.18, 0);
     tomatoGroup.add(tomatoBurstGroup);
     root.add(tomatoGroup);
 
@@ -257,20 +327,42 @@ export function createTauntProjectilePool(
     confettiGroup.add(confettiBurstGroup);
     root.add(confettiGroup);
 
-    // Cash Stack variant
+    // Cash Stack variant (3 merged meshes sharing cached prototype geometries)
     const cashGroup = new THREE.Group();
     cashGroup.visible = false;
     const cashProj = new THREE.Group();
-    addStaticMesh(cashProj, cashBlockGeo, cashGreenMat);
-    addStaticMesh(cashProj, cashBandGeo, cashBandMat);
-    const topBillA = addStaticMesh(cashProj, cashTopBillGeo, cashDarkGreenMat);
-    topBillA.position.set(0, 0.082, 0);
-    topBillA.rotation.y = 0.13;
-    const topBillB = addStaticMesh(cashProj, cashTopBillGeo, cashGreenMat);
-    topBillB.position.set(0, 0.095, 0);
-    topBillB.rotation.y = -0.11;
+    for (const s of cashSlices) {
+      addStaticMesh(cashProj, s.geo, s.mat);
+    }
     cashGroup.add(cashProj);
+
+    const cashBurstGroup = new THREE.Group();
+    cashBurstGroup.visible = false;
+    const cashBills: THREE.Mesh[] = [];
+    for (let b = 0; b < 4; b++) {
+      const bill = addStaticMesh(
+        cashBurstGroup,
+        cashBurstBillGeo,
+        b === 0 ? cashBandMat : cashGreenMat
+      );
+      cashBills.push(bill);
+    }
+    cashGroup.add(cashBurstGroup);
     root.add(cashGroup);
+
+    // Impact Ring (child index 4 so variantGroups remain indices 0..3)
+    const impactRingMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    const impactRingMesh = addStaticMesh(root, impactRingGeo, impactRingMat);
+    impactRingMesh.visible = false;
+    impactRingMesh.renderOrder = 5;
 
     return {
       root,
@@ -288,8 +380,13 @@ export function createTauntProjectilePool(
       },
       tomatoBurstGroup,
       tomatoDrops,
+      tomatoSplatMesh,
       confettiBurstGroup,
       confettiChips,
+      cashBurstGroup,
+      cashBills,
+      impactRingMesh,
+      impactRingMat,
       active: false,
       runToken: 0,
       timeline: null,
@@ -321,6 +418,8 @@ export function createTauntProjectilePool(
       drop.position.set(0, 0, 0);
       drop.scale.setScalar(1);
     }
+    slot.tomatoSplatMesh.position.set(0, -0.18, 0);
+    slot.tomatoSplatMesh.scale.setScalar(0.2);
 
     slot.confettiBurstGroup.visible = false;
     for (let i = 0; i < slot.confettiChips.length; i++) {
@@ -330,6 +429,19 @@ export function createTauntProjectilePool(
       chip.rotation.set(0, i * 0.8, 0);
       chip.scale.setScalar(1);
     }
+
+    slot.cashBurstGroup.visible = false;
+    for (let i = 0; i < slot.cashBills.length; i++) {
+      const bill = slot.cashBills[i];
+      bill.position.set(0, 0.08, 0);
+      bill.rotation.set(0, i * 0.7, 0);
+      bill.scale.setScalar(1);
+    }
+
+    slot.impactRingMesh.visible = false;
+    slot.impactRingMesh.position.set(0, 0, 0);
+    slot.impactRingMesh.scale.setScalar(1);
+    slot.impactRingMat.opacity = 0;
   };
 
   const claimSlotIndex = (): number => {
@@ -350,7 +462,8 @@ export function createTauntProjectilePool(
     fromX: number,
     fromZ: number,
     toX: number,
-    toZ: number
+    toZ: number,
+    onImpact?: () => void
   ): void => {
     if (disposed) return;
     if (!Object.prototype.hasOwnProperty.call(slots[0].variantGroups, kind)) {
@@ -387,6 +500,14 @@ export function createTauntProjectilePool(
     const tier = getQualityTier();
     const activeVariant = slot.variantGroups[kind];
     const activeProj = slot.projGroups[kind];
+    activeProj.scale.setScalar(PROJ_BASE_SCALE);
+
+    let impactNotified = false;
+    const fireImpactOnce = (): void => {
+      if (impactNotified || slot.runToken !== myToken) return;
+      impactNotified = true;
+      onImpact?.();
+    };
 
     const finishSlot = (): void => {
       if (slot.runToken !== myToken) return;
@@ -398,6 +519,7 @@ export function createTauntProjectilePool(
       slot.root.position.set(toX, TILE_SURFACE_Y + 0.55, toZ);
       slot.root.rotation.set(0, 0, 0);
       slot.root.scale.setScalar(1);
+      fireImpactOnce();
 
       const tl = createManagedGsapTimeline({
         id: `taunt:slot:${slotIdx}`,
@@ -430,7 +552,7 @@ export function createTauntProjectilePool(
     const dz = toZ - fromZ;
     const dist = Math.hypot(dx, dz);
     const yaw = dist > 1e-4 ? Math.atan2(dx, dz) : 0;
-    const arcHeight = Math.min(3.2, Math.max(1.4, 1.3 + dist * 0.14));
+    const arcHeight = Math.min(3.5, Math.max(1.5, 1.4 + dist * 0.15));
 
     slot.root.position.set(fromX, TILE_SURFACE_Y + 0.52, fromZ);
     slot.root.rotation.set(0, yaw, 0);
@@ -452,7 +574,7 @@ export function createTauntProjectilePool(
           slot.animProxy,
           {
             flight: 1,
-            duration: 0.48,
+            duration: 0.52,
             ease: 'none',
             onUpdate: () => {
               const u = slot.animProxy.flight;
@@ -503,58 +625,90 @@ export function createTauntProjectilePool(
           slot.animProxy,
           {
             impact: 1,
-            duration: 0.18,
+            duration: 0.24,
             ease: 'power2.out',
+            onStart: () => {
+              fireImpactOnce();
+            },
             onUpdate: () => {
+              fireImpactOnce();
               const b = slot.animProxy.impact;
               const bounceY = Math.sin(b * Math.PI) * 0.28;
               slot.root.position.set(toX, TILE_SURFACE_Y + 0.24 + bounceY, toZ);
 
+              // Shockwave ring flush on tile surface
+              slot.impactRingMesh.visible = true;
+              slot.impactRingMat.color.setHex(IMPACT_RING_COLORS[kind]);
+              slot.impactRingMat.opacity = Math.max(0, 0.85 * (1 - b));
+              slot.impactRingMesh.position.set(0, -0.21 - bounceY, 0);
+              slot.impactRingMesh.scale.setScalar(0.85 + b * 2.4);
+
               if (kind === 'slipper') {
                 activeProj.rotation.set(Math.PI * 3.5 + b * 0.6, 0, 0);
-                const s = 1 + Math.sin(b * Math.PI) * 0.1;
-                activeProj.scale.set(s, Math.max(0.85, 1 - Math.sin(b * Math.PI) * 0.12), s);
+                const s = 1 + Math.sin(b * Math.PI) * 0.12;
+                activeProj.scale.set(
+                  PROJ_BASE_SCALE * s,
+                  PROJ_BASE_SCALE * Math.max(0.85, 1 - Math.sin(b * Math.PI) * 0.12),
+                  PROJ_BASE_SCALE * s
+                );
               } else if (kind === 'tomato') {
                 activeProj.scale.set(
-                  1 + b * 0.45,
-                  Math.max(0.28, 1 - b * 0.72),
-                  1 + b * 0.45
+                  PROJ_BASE_SCALE * (1 + b * 0.45),
+                  PROJ_BASE_SCALE * Math.max(0.28, 1 - b * 0.72),
+                  PROJ_BASE_SCALE * (1 + b * 0.45)
                 );
                 if (tier !== 'low') {
                   slot.tomatoBurstGroup.visible = true;
+                  slot.tomatoSplatMesh.position.set(0, -0.2 - bounceY, 0);
+                  slot.tomatoSplatMesh.scale.setScalar(0.45 + b * 0.85);
                   for (let d = 0; d < slot.tomatoDrops.length; d++) {
                     const drop = slot.tomatoDrops[d];
                     const a = (d / slot.tomatoDrops.length) * Math.PI * 2 + 0.35;
-                    const radius = 0.16 + b * 0.44;
+                    const radius = 0.18 + b * 0.48;
                     drop.position.set(
                       Math.cos(a) * radius,
-                      0.06 + Math.sin(b * Math.PI) * 0.22,
+                      0.06 + Math.sin(b * Math.PI) * 0.24,
                       Math.sin(a) * radius
                     );
                     drop.scale.setScalar(Math.max(0.35, 1 - b * 0.55));
                   }
                 }
               } else if (kind === 'confetti') {
-                activeProj.scale.setScalar(Math.max(0.4, 1 - b * 0.45));
+                activeProj.scale.setScalar(PROJ_BASE_SCALE * Math.max(0.4, 1 - b * 0.45));
                 for (let i = 0; i < slot.confettiChips.length; i++) {
                   const chip = slot.confettiChips[i];
                   if (!chip.visible) continue;
                   const a = (i / confettiChipCount) * Math.PI * 2;
-                  const r = 0.22 + b * 0.56;
+                  const r = 0.24 + b * 0.62;
                   chip.position.set(
                     Math.cos(a) * r,
-                    0.26 + Math.sin(b * Math.PI) * 0.48 - b * 0.12,
+                    0.26 + Math.sin(b * Math.PI) * 0.52 - b * 0.12,
                     Math.sin(a) * r
                   );
                   chip.rotation.set(4 + b * 6 + i, a + b * 2, 3 + b * 5);
                 }
               } else {
                 const s = 1 + Math.sin(b * Math.PI) * 0.16;
-                activeProj.scale.setScalar(s);
+                activeProj.scale.setScalar(PROJ_BASE_SCALE * s);
+                if (tier !== 'low') {
+                  slot.cashBurstGroup.visible = true;
+                  for (let i = 0; i < slot.cashBills.length; i++) {
+                    const bill = slot.cashBills[i];
+                    const a = (i / slot.cashBills.length) * Math.PI * 2 + 0.4;
+                    const r = 0.18 + b * 0.48;
+                    bill.position.set(
+                      Math.cos(a) * r,
+                      0.14 + Math.sin(b * Math.PI) * 0.38 - b * 0.08,
+                      Math.sin(a) * r
+                    );
+                    bill.rotation.set(b * 3 + i, a + b * 2.5, b * 2.4);
+                    bill.scale.setScalar(Math.max(0.45, 1 - b * 0.45));
+                  }
+                }
               }
             },
           },
-          0.48
+          0.52
         );
       },
       onComplete: finishSlot,

@@ -65,6 +65,7 @@ interface PlayerHUDProps {
   /** Player ID allowed to throw avatar interactions (defaults to localPlayerId). */
   tauntActorPlayerId?: number | null;
   playerEmotes?: Record<number, string>;
+  playerEmoteSeqs?: Record<number, number>;
   speakingPlayerIds?: Record<number, boolean>;
   playerChatBubbles?: Record<number, { id: number; text: string; isTeam?: boolean }>;
   onDismissBubble: (botId: number) => void;
@@ -229,6 +230,7 @@ interface PlayerCornerCardProps {
   reducedMotion: boolean;
   matchMode: MatchMode;
   emoteText?: string;
+  emoteSeq?: number;
   isSpeaking?: boolean;
   chatBubble?: { id: number; text: string; isTeam?: boolean };
   ownedProps: PropertyState[];
@@ -255,6 +257,7 @@ const PlayerCornerCardInner: React.FC<PlayerCornerCardProps> = ({
   reducedMotion,
   matchMode,
   emoteText,
+  emoteSeq = 0,
   isSpeaking = false,
   chatBubble,
   ownedProps,
@@ -728,7 +731,10 @@ const PlayerCornerCardInner: React.FC<PlayerCornerCardProps> = ({
                 corner.isRight ? 'right-1' : 'left-1'
               } ${corner.isBottom ? 'bottom-full mb-1.5' : 'top-full mt-1.5'}`}
             >
-              <div className="bt-emote-3d-float h-15 w-15 rounded-2xl bg-[#faf8f3]/95 border-2 border-white shadow-[0_4px_0_rgba(24,34,50,0.14),0_12px_24px_-4px_rgba(20,28,43,0.32)] flex items-center justify-center">
+              <div
+                key={`${emoteText}-${emoteSeq}`}
+                className="bt-emote-3d-float h-15 w-15 rounded-2xl bg-[#faf8f3]/95 border-2 border-white shadow-[0_4px_0_rgba(24,34,50,0.14),0_12px_24px_-4px_rgba(20,28,43,0.32)] flex items-center justify-center"
+              >
                 <Emote3DIcon emoteKey={emote3dKey} className="h-12 w-12" />
               </div>
             </div>
@@ -736,6 +742,7 @@ const PlayerCornerCardInner: React.FC<PlayerCornerCardProps> = ({
         }
         return (
           <div
+            key={`${emoteText}-${emoteSeq}`}
             data-testid={`player-emote-${player.id}`}
             className={`pointer-events-none mt-1.5 flex ${
               corner.isRight ? 'justify-end' : 'justify-start'
@@ -782,11 +789,11 @@ const PlayerCornerCardInner: React.FC<PlayerCornerCardProps> = ({
           data-bt-taunt-root="true"
           role="menu"
           aria-label={`Chọn tương tác 3D gửi tới ${player.name}`}
-          className={`pointer-events-auto absolute z-40 w-64 max-w-[calc(100vw-1rem)] bt-casual-modal rounded-2xl overflow-hidden animate-pop-in ${
+          className={`pointer-events-auto absolute z-40 w-64 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-6rem)] flex flex-col bt-casual-modal rounded-2xl overflow-hidden animate-pop-in ${
             corner.isRight ? 'right-0' : 'left-0'
           } ${corner.isBottom ? 'bottom-full mb-2' : 'top-full mt-2'}`}
         >
-          <div className="bt-header-sky px-3.5 py-2 flex items-center justify-between gap-2">
+          <div className="shrink-0 bt-header-sky px-3.5 py-2 flex items-center justify-between gap-2">
             <span className="font-display text-[11px] font-black uppercase tracking-wide flex items-center gap-1.5 truncate">
               <Target className="h-3.5 w-3.5 text-amber-300 shrink-0" aria-hidden="true" />
               <span className="truncate">Tương tác · {player.name}</span>
@@ -800,7 +807,7 @@ const PlayerCornerCardInner: React.FC<PlayerCornerCardProps> = ({
               <X className="h-3 w-3" aria-hidden="true" />
             </button>
           </div>
-          <div className="p-2.5 grid grid-cols-2 gap-2">
+          <div className="flex-1 min-h-0 overflow-y-auto slim-scroll p-2.5 grid grid-cols-2 gap-2">
             {TAUNT_3D_CATALOG.map((opt) => (
               <button
                 key={opt.kind}
@@ -885,6 +892,7 @@ const PlayerHUDInner: React.FC<PlayerHUDProps> = ({
   localPlayerId,
   tauntActorPlayerId,
   playerEmotes,
+  playerEmoteSeqs,
   speakingPlayerIds,
   playerChatBubbles,
   onDismissBubble,
@@ -1009,6 +1017,7 @@ const PlayerHUDInner: React.FC<PlayerHUDProps> = ({
             reducedMotion={reducedMotion}
             matchMode={matchMode}
             emoteText={playerEmotes?.[player.id]}
+            emoteSeq={playerEmoteSeqs?.[player.id] ?? 0}
             isSpeaking={Boolean(speakingPlayerIds?.[player.id])}
             chatBubble={playerChatBubbles?.[player.id]}
             ownedProps={ownedProps}

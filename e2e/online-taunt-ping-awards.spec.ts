@@ -84,6 +84,7 @@ test.describe('Phase 3 Online Board Taunts, Public Tile Pings, Post-Match Awards
 
     try {
       // 1. Host creates TEAMS_2V2 room (Host = P0 Team A, Guest = P1 Team B opponent)
+      await hostPage.bringToFront();
       await hostPage.goto('/');
       await getTabOnline(hostPage).click();
       await getMode2v2Toggle(hostPage).click();
@@ -95,12 +96,14 @@ test.describe('Phase 3 Online Board Taunts, Public Tile Pings, Post-Match Awards
       const roomCode = (await roomCodeEl.innerText()).trim();
 
       // 2. Guest joins (Seat 1, Team B), readies up, Host starts match
+      await guestPage.bringToFront();
       await guestPage.goto(`/?room=${roomCode}`);
       await guestPage.locator('#online-nickname-input').fill('DoiThuB');
       await guestPage.getByTestId('bt-join-room-btn').click();
       await expect(hostPage.getByText('Danh Sách Ghế Ngồi (2/4 Người)')).toBeVisible();
 
       await guestPage.getByTestId('bt-ready-toggle-btn').click();
+      await hostPage.bringToFront();
       await expect(hostPage.getByTestId('bt-online-start-btn')).toBeEnabled();
       await hostPage.getByTestId('bt-online-start-btn').click();
 
@@ -110,12 +113,15 @@ test.describe('Phase 3 Online Board Taunts, Public Tile Pings, Post-Match Awards
       await expect(guestPage.locator('canvas[data-rendered-frames]')).toBeVisible();
 
       // 3. Spectator joins mid-match -> enters live 3D board directly
+      await specPage.bringToFront();
       await specPage.goto(`/?room=${roomCode}`);
       await specPage.locator('#online-nickname-input').fill('KhanGiaC');
       await specPage.getByTestId('bt-join-room-btn').click();
       await expect(specPage.locator('body')).toHaveAttribute('data-state', 'playing');
       await expect(specPage.getByTestId('bt-spectator-status-bar')).toBeVisible();
       await expect(specPage.locator('canvas[data-rendered-frames]')).toBeVisible();
+
+      await hostPage.bringToFront();
 
       // Self cannot taunt self; Spectator cannot taunt anyone
       await expect(hostPage.getByTestId('bt-taunt-trigger-p0')).toHaveCount(0);
@@ -199,6 +205,7 @@ test.describe('Phase 3 Online Board Taunts, Public Tile Pings, Post-Match Awards
       await hostPage.getByRole('button', { name: 'Đóng thông tin ô đất' }).click();
 
       // 7. Spectator can also open TileInspectorCard and broadcast public ⚠️ Coi chừng ping
+      await specPage.bringToFront();
       const specPingTileIdx = await openUnobstructedTileInspector(specPage);
       await specPage.getByTestId('bt-tile-ping-DANGER').click();
       await expect(hostPage.getByTestId(`bt-tile-ping-label-${specPingTileIdx}`)).toBeVisible();
@@ -371,6 +378,7 @@ test.describe('Phase 3 Online Board Taunts, Public Tile Pings, Post-Match Awards
 
     try {
       // 1. Host creates 2-player FFA room (fillBots=false), Guest joins & readies, Host starts match, Spectator joins
+      await hostPage.bringToFront();
       await hostPage.goto('/');
       await getTabOnline(hostPage).click();
       await hostPage.getByRole('button', { name: '2 Người' }).click();
@@ -382,22 +390,26 @@ test.describe('Phase 3 Online Board Taunts, Public Tile Pings, Post-Match Awards
       await hostPage.getByTestId('bt-create-room-btn').click();
       const roomCode = (await hostPage.getByTestId('bt-online-room-code').innerText()).trim();
 
+      await guestPage.bringToFront();
       await guestPage.goto(`/?room=${roomCode}`);
       await guestPage.locator('#online-nickname-input').fill('BaoLong');
       await guestPage.getByTestId('bt-join-room-btn').click();
       await expect(hostPage.getByText('Danh Sách Ghế Ngồi (2/2 Người)')).toBeVisible();
       await guestPage.getByTestId('bt-ready-toggle-btn').click();
+      await hostPage.bringToFront();
       await expect(hostPage.getByTestId('bt-online-start-btn')).toBeEnabled();
       await hostPage.getByTestId('bt-online-start-btn').click();
 
       await expect(hostPage.locator('body')).toHaveAttribute('data-state', 'playing');
       await expect(guestPage.locator('body')).toHaveAttribute('data-state', 'playing');
 
+      await specPage.bringToFront();
       await specPage.goto(`/?room=${roomCode}`);
       await specPage.locator('#online-nickname-input').fill('KhanGia');
       await specPage.getByTestId('bt-join-room-btn').click();
       await expect(specPage.locator('body')).toHaveAttribute('data-state', 'playing');
       await expect(specPage.getByTestId('bt-spectator-status-bar')).toBeVisible();
+      await hostPage.bringToFront();
 
       // Wait until all 3 proxied clients have their live playing snapshot with participantIds
       await expect
@@ -539,6 +551,7 @@ test.describe('Phase 3 Online Board Taunts, Public Tile Pings, Post-Match Awards
       );
 
       // Verify Copy-to-Clipboard automatic PNG download fallback on Guest when clipboard write rejects
+      await guestPage.bringToFront();
       await guestPage.evaluate(() => {
         Object.defineProperty(navigator, 'clipboard', {
           configurable: true,
@@ -575,6 +588,7 @@ test.describe('Phase 3 Online Board Taunts, Public Tile Pings, Post-Match Awards
       await guestPage.setViewportSize({ width: 1280, height: 800 });
 
       // 5. Host clicks "Về Sảnh Phòng Chơi Tiếp" -> Lobby shows bt-series-standings-card & Host-only Reset button
+      await hostPage.bringToFront();
       await hostPage.getByRole('button', { name: /Về Sảnh Phòng Chơi Tiếp/i }).click();
 
       for (const page of [hostPage, guestPage, specPage]) {

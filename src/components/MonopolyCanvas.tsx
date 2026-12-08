@@ -62,6 +62,7 @@ import {
   upgradeCornerDioramaHeroFromGltf,
 } from '../three/models';
 import {
+  type CharacterRigController,
   computeHopKinematics,
   computeShortestYawDelta,
   computeTravelYaw,
@@ -491,6 +492,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
     const animationDirectorRef = useRef<AnimationDirector | null>(null);
     const animationEventBusRef = useRef<AnimationEventDispatcher | null>(null);
     const gltfAssetPoolRef = useRef<GltfAssetPool | null>(null);
+    const characterRigsRef = useRef<CharacterRigController | null>(null);
     const diceEffectsRef = useRef<DiceEffectsSystem | null>(null);
     const buildingAnimatorRef = useRef<BuildingAnimator | null>(null);
     const specialEventsRef = useRef<SpecialEventEffects | null>(null);
@@ -708,7 +710,36 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         const toPos = resolveWorldXZ(targetPlayerId);
         if (!fromPos || !toPos || !specialEventsRef.current) return;
 
-        specialEventsRef.current.playBoardTaunt(kind, fromPos.x, fromPos.z, toPos.x, toPos.z);
+        const senderPlayer = playersRef.current.find((p) => p.id === fromPlayerId);
+        if (
+          fromPlayerId !== targetPlayerId &&
+          senderPlayer &&
+          !senderPlayer.bankrupt &&
+          activeHopAnimRef.current?.playerId !== fromPlayerId
+        ) {
+          characterRigsRef.current?.playReaction(fromPlayerId, 'anticipation');
+        }
+
+        specialEventsRef.current.playBoardTaunt(
+          kind,
+          fromPos.x,
+          fromPos.z,
+          toPos.x,
+          toPos.z,
+          () => {
+            const targetPlayer = playersRef.current.find((p) => p.id === targetPlayerId);
+            if (
+              targetPlayer &&
+              !targetPlayer.bankrupt &&
+              activeHopAnimRef.current?.playerId !== targetPlayerId
+            ) {
+              const reaction =
+                kind === 'confetti' || kind === 'cash_stack' ? 'cash_gain' : 'cash_pay';
+              characterRigsRef.current?.playReaction(targetPlayerId, reaction);
+            }
+            wakeRenderRef.current?.();
+          }
+        );
         wakeRenderRef.current?.();
       },
       playTilePing: (tileIndex: number, colorHex: string, label: string) => {
@@ -1305,6 +1336,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           requestRender(true);
         },
       });
+      characterRigsRef.current = characterRigs;
       const diceEffects = createDiceEffectsSystem({
         scene,
         director: animationDirector,
@@ -3670,6 +3702,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         clearAllTilePingOverlays();
         unsubscribeReducedMotion();
         unsubAnimationCue();
+        characterRigsRef.current = null;
         diceEffectsRef.current = null;
         buildingAnimatorRef.current = null;
         specialEventsRef.current = null;

@@ -626,9 +626,22 @@
   animation: bt-avatar-hit-shake 460ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
 }
 
+@keyframes bt-avatar-joy-pop {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  22% { transform: translate3d(0, -8px, 0) scale(1.1) rotate(-3deg); }
+  48% { transform: translate3d(0, 2px, 0) scale(0.97) rotate(2deg); }
+  74% { transform: translate3d(0, -4px, 0) scale(1.04) rotate(-1deg); }
+  100% { transform: translate3d(0, 0, 0) scale(1) rotate(0deg); }
+}
+
+.bt-avatar-joy-pop {
+  animation: bt-avatar-joy-pop 460ms cubic-bezier(0.22, 1.25, 0.36, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bt-emote-3d-float,
-  .bt-avatar-hit-shake {
+  .bt-avatar-hit-shake,
+  .bt-avatar-joy-pop {
     animation: none;
   }
 }

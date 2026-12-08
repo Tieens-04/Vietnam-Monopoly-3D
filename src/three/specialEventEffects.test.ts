@@ -294,13 +294,25 @@ test('TauntProjectilePool & SpecialEventEffects.playBoardTaunt reuse POOL_TAUNT_
   );
   assertNoRuntimeMeshOrResourceAllocations(poolScene, poolBaseline, POOL_TAUNT_SLOTS);
 
-  // Parabolic flight (~0.65s) should still be mid-flight at 0.2s and finished by 0.8s
+  // Parabolic flight (~0.76s) should still be mid-flight at 0.2s and finished by 0.9s
   advanceDirector(poolDirector, 10, 0.02);
   assert.equal(pool.getActiveSlotCount(), POOL_TAUNT_SLOTS);
   advanceDirector(poolDirector, 35, 0.02);
   assert.equal(pool.getActiveSlotCount(), 0);
   assert.equal(poolScene.children.filter((c) => c.visible).length, 0);
   assert.equal(poolDirector.hasBlockingVisualAnimations(), false);
+
+  // Verify onImpact callback fires exactly once at impact (~0.52s)
+  let impactCount = 0;
+  pool.playTaunt('confetti', -6, 7, 6, -7, () => {
+    impactCount += 1;
+  });
+  advanceDirector(poolDirector, 20, 0.02); // 0.40s < 0.52s
+  assert.equal(impactCount, 0, 'onImpact must not fire mid-flight before 0.52s');
+  advanceDirector(poolDirector, 10, 0.02); // 0.60s > 0.52s
+  assert.equal(impactCount, 1, 'onImpact must fire exactly once on landing');
+  advanceDirector(poolDirector, 15, 0.02); // 0.90s finished
+  assert.equal(impactCount, 1);
 
   pool.dispose();
   poolDirector.dispose();
@@ -485,7 +497,11 @@ test('Board taunts & tile pings stay safe on reducedMotion + low tier and dispos
     getQualityTier: () => qualityTier,
     getReducedMotion: () => reducedMotion,
   });
-  pool.playTaunt('slipper', -7, -7, 5.2, -3.4);
+  let reducedImpactCount = 0;
+  pool.playTaunt('slipper', -7, -7, 5.2, -3.4, () => {
+    reducedImpactCount += 1;
+  });
+  assert.equal(reducedImpactCount, 1, 'reducedMotion taunt must invoke onImpact immediately');
   const visibleSlot = poolScene.children.find((c) => c.visible);
   assert.ok(visibleSlot);
   assert.ok(Math.abs(visibleSlot.position.x - 5.2) < 1e-4);
@@ -606,6 +622,12 @@ test('SoundEngine.playBoardTauntSfx and playTilePingSfx synthesize safely and ro
     const engine = new SoundEngine();
     const taunts: BoardTauntKind[] = ['slipper', 'tomato', 'confetti', 'cash_stack'];
     for (const kind of taunts) {
+      const beforeLaunch = oscStarts.length + bufStarts.length;
+      engine.playBoardTauntLaunchSfx(kind);
+      assert.ok(
+        oscStarts.length + bufStarts.length > beforeLaunch,
+        `Expected scheduled WebAudio nodes for taunt launch ${kind}`
+      );
       const before = oscStarts.length + bufStarts.length;
       engine.playBoardTauntSfx(kind);
       assert.ok(

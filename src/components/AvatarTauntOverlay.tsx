@@ -17,6 +17,7 @@ export interface AvatarTauntFlight {
 
 interface AvatarTauntOverlayProps {
   flights: AvatarTauntFlight[];
+  onFlightImpact?: (flight: AvatarTauntFlight) => void;
   onFlightComplete: (flightId: number) => void;
 }
 
@@ -52,9 +53,11 @@ function easeInOutQuad(t: number): number {
   return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 }
 
-const FLIGHT_DURATION_MS = 700;
-const IMPACT_DURATION_MS = 950;
+const FLIGHT_DURATION_MS = 540;
+const IMPACT_DURATION_MS = 920;
 const TOTAL_DURATION_MS = FLIGHT_DURATION_MS + IMPACT_DURATION_MS;
+
+const recoilTimers = new WeakMap<HTMLElement, number>();
 
 const PARTICLE_SEEDS = Array.from({ length: 14 }, (_, i) => {
   const angle = (i / 14) * Math.PI * 2 + (i % 2 === 0 ? 0.12 : -0.15);
@@ -75,8 +78,9 @@ const TRAIL_COUNT = 5;
 const SingleAvatarTauntFlight: React.FC<{
   flight: AvatarTauntFlight;
   reducedMotion: boolean;
+  onImpact?: (flight: AvatarTauntFlight) => void;
   onComplete: (id: number) => void;
-}> = ({ flight, reducedMotion, onComplete }) => {
+}> = ({ flight, reducedMotion, onImpact, onComplete }) => {
   const projectileRef = useRef<HTMLDivElement | null>(null);
   const shadowRef = useRef<HTMLDivElement | null>(null);
   const launchRingRef = useRef<HTMLDivElement | null>(null);
@@ -85,6 +89,11 @@ const SingleAvatarTauntFlight: React.FC<{
   const splatRef = useRef<HTMLDivElement | null>(null);
   const trailRefs = useRef<Array<HTMLDivElement | null>>([]);
   const particleRefs = useRef<Array<HTMLDivElement | null>>([]);
+
+  const onImpactRef = useRef(onImpact);
+  onImpactRef.current = onImpact;
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
 
   useEffect(() => {
     const startPt = measureAvatarCenter(flight.fromPlayerId, flight.fromPlayerId);
@@ -96,12 +105,17 @@ const SingleAvatarTauntFlight: React.FC<{
         impactRootRef.current.style.transform = `translate3d(${endPt.x}px, ${endPt.y}px, 0)`;
         impactRootRef.current.style.opacity = '1';
       }
+      if (splatRef.current) {
+        splatRef.current.style.transform = 'translate(-50%, -50%)';
+        splatRef.current.style.opacity = '1';
+      }
       emitAvatarMoodBurst({
         playerId: flight.targetPlayerId,
         mood: meta.impactMood,
         durationMs: 1100,
       });
-      const timer = window.setTimeout(() => onComplete(flight.id), 700);
+      onImpactRef.current?.(flight);
+      const timer = window.setTimeout(() => onCompleteRef.current(flight.id), 700);
       return () => window.clearTimeout(timer);
     }
 
@@ -132,6 +146,7 @@ const SingleAvatarTauntFlight: React.FC<{
     let raf = 0;
 
     const triggerAvatarImpactRecoil = () => {
+      onImpactRef.current?.(flight);
       emitAvatarMoodBurst({
         playerId: flight.targetPlayerId,
         mood: meta.impactMood,
@@ -141,21 +156,31 @@ const SingleAvatarTauntFlight: React.FC<{
         `[data-testid="player-avatar-ring-${flight.targetPlayerId}"]`
       );
       if (targetEl instanceof HTMLElement) {
-        targetEl.classList.remove('bt-avatar-hit-shake');
+        const prevTimer = recoilTimers.get(targetEl);
+        if (prevTimer !== undefined) {
+          window.clearTimeout(prevTimer);
+        }
+        targetEl.classList.remove('bt-avatar-hit-shake', 'bt-avatar-joy-pop');
         void targetEl.offsetWidth;
-        targetEl.classList.add('bt-avatar-hit-shake');
-        window.setTimeout(() => {
-          targetEl.classList.remove('bt-avatar-hit-shake');
+        const recoilClass =
+          flight.kind === 'confetti' || flight.kind === 'cash_stack'
+            ? 'bt-avatar-joy-pop'
+            : 'bt-avatar-hit-shake';
+        targetEl.classList.add(recoilClass);
+        const timerId = window.setTimeout(() => {
+          targetEl.classList.remove('bt-avatar-hit-shake', 'bt-avatar-joy-pop');
+          recoilTimers.delete(targetEl);
         }, 520);
+        recoilTimers.set(targetEl, timerId);
       }
     };
 
     const step = (now: number) => {
       const elapsed = now - t0;
 
-      // 1. Launch burst ring at sender avatar (0..280ms)
+      // 1. Launch burst ring at sender avatar (0..260ms)
       if (launchRingRef.current) {
-        const lp = Math.min(1, elapsed / 280);
+        const lp = Math.min(1, elapsed / 260);
         const s = 0.55 + easeOutCubic(lp) * 1.15;
         launchRingRef.current.style.transform = `translate3d(${startPt.x}px, ${startPt.y}px, 0) translate(-50%, -50%) scale(${s})`;
         launchRingRef.current.style.opacity = `${Math.max(0, 1 - lp)}`;
@@ -174,24 +199,22 @@ const SingleAvatarTauntFlight: React.FC<{
         let ry = 0;
         let rz = 0;
         if (flight.kind === 'slipper') {
-          rx = elevation * 28;
-          ry = u * 540 * dirSign;
+          rx = elevation * 22;
+          ry = Math.sin(u * Math.PI * 2) * 24 * dirSign;
           rz = u * 720 * dirSign;
         } else if (flight.kind === 'tomato') {
-          rx = u * 360;
-          ry = u * 240 * dirSign;
+          rx = Math.sin(u * Math.PI * 2) * 20;
+          ry = Math.cos(u * Math.PI * 2) * 20 * dirSign;
           rz = u * 540 * dirSign;
         } else if (flight.kind === 'confetti') {
-          const nextPt = evalArc(Math.min(1, u + 0.03));
-          const angleDeg = (Math.atan2(nextPt.y - pt.y, nextPt.x - pt.x) * 180) / Math.PI;
-          rx = elevation * 22;
-          ry = Math.sin(u * Math.PI * 3) * 28;
-          rz = angleDeg + 45;
+          rx = elevation * 18;
+          ry = Math.sin(u * Math.PI * 3) * 18 * dirSign;
+          rz = (dirSign > 0 ? 12 : -72) + Math.sin(u * Math.PI * 2) * 14;
         } else {
           // cash_stack
-          rx = Math.sin(u * Math.PI * 4) * 34;
-          ry = u * 360 * dirSign;
-          rz = Math.sin(u * Math.PI * 3) * 26 * dirSign;
+          rx = Math.sin(u * Math.PI * 3) * 24;
+          ry = Math.sin(u * Math.PI * 2) * 26 * dirSign;
+          rz = Math.sin(u * Math.PI * 3) * 22 * dirSign;
         }
 
         if (projectileRef.current) {
@@ -270,7 +293,7 @@ const SingleAvatarTauntFlight: React.FC<{
           shockwaveRef.current.style.opacity = `${Math.max(0, 0.9 - swP)}`;
         }
 
-        // Tomato splat / comic impact star decal right over target avatar
+        // Central impact decal right over target avatar
         if (splatRef.current) {
           const popScale = ip < 0.14 ? 0.4 + (ip / 0.14) * 0.72 : 1.12 - (ip - 0.14) * 0.08;
           const dripY = flight.kind === 'tomato' ? ip * ip * 14 : 0;
@@ -301,13 +324,13 @@ const SingleAvatarTauntFlight: React.FC<{
       if (elapsed < TOTAL_DURATION_MS) {
         raf = requestAnimationFrame(step);
       } else {
-        onComplete(flight.id);
+        onCompleteRef.current(flight.id);
       }
     };
 
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [flight, reducedMotion, onComplete]);
+  }, [flight, reducedMotion]);
 
   const meta = getTaunt3DMeta(flight.kind);
 
@@ -393,8 +416,12 @@ const SingleAvatarTauntFlight: React.FC<{
           />
         )}
 
-        {/* Center Impact Decal (Tomato Splat / Slipper Comic Star / Cash & Confetti Glow) */}
-        <div ref={splatRef} className="absolute top-0 left-0 will-change-transform">
+        {/* Center Impact Decal (Tomato Splat / Slipper Comic Star / Confetti Starburst / Cash Gleam) */}
+        <div
+          ref={splatRef}
+          className="absolute top-0 left-0 will-change-transform"
+          style={{ opacity: 0 }}
+        >
           {reducedMotion ? (
             <div className="h-14 w-14 rounded-full bg-[#faf8f3] border-2 border-[#182232] shadow-lg flex items-center justify-center">
               <Taunt3DItemIcon kind={flight.kind} className="h-10 w-10" />
@@ -425,7 +452,34 @@ const SingleAvatarTauntFlight: React.FC<{
                 fill="#FEF9C3"
               />
             </svg>
-          ) : null}
+          ) : flight.kind === 'confetti' ? (
+            <svg viewBox="0 0 80 80" className="h-20 w-20 drop-shadow-md" aria-hidden="true">
+              <circle cx="40" cy="40" r="26" fill="#FDE047" fillOpacity="0.34" />
+              <path
+                d="M40 10 L46 28 L65 22 L51 37 L68 48 L48 50 L54 68 L40 55 L26 68 L32 50 L12 48 L29 37 L15 22 L34 28 Z"
+                fill="#F59E0B"
+                stroke="#FEF9C3"
+                strokeWidth="2"
+                strokeLinejoin="round"
+              />
+              <circle cx="40" cy="40" r="9" fill="#FEF08A" />
+              <circle cx="20" cy="22" r="3.5" fill="#EC4899" />
+              <circle cx="62" cy="25" r="3" fill="#0EA5E9" />
+              <circle cx="58" cy="60" r="3.2" fill="#10B981" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 80 80" className="h-20 w-20 drop-shadow-md" aria-hidden="true">
+              <circle cx="40" cy="40" r="26" fill="#22C55E" fillOpacity="0.28" />
+              <g transform="rotate(-14 40 40)">
+                <rect x="17" y="29" width="38" height="22" rx="4" fill="#16A34A" stroke="#14532D" strokeWidth="2" />
+                <rect x="23" y="25" width="38" height="22" rx="4" fill="#4ADE80" stroke="#14532D" strokeWidth="2" />
+                <rect x="37" y="25" width="10" height="22" fill="#FACC15" stroke="#92400E" strokeWidth="1.4" />
+                <circle cx="29" cy="36" r="3" fill="#DCFCE7" />
+              </g>
+              <path d="M58 14 L60 20 L66 22 L60 24 L58 30 L56 24 L50 22 L56 20 Z" fill="#FACC15" />
+              <path d="M20 52 L21.5 56 L25.5 57.5 L21.5 59 L20 63 L18.5 59 L14.5 57.5 L18.5 56 Z" fill="#FDE047" />
+            </svg>
+          )}
         </div>
 
         {/* 3D Tumbling Burst Particles */}
@@ -485,6 +539,7 @@ const SingleAvatarTauntFlight: React.FC<{
 
 export const AvatarTauntOverlay: React.FC<AvatarTauntOverlayProps> = ({
   flights,
+  onFlightImpact,
   onFlightComplete,
 }) => {
   const reducedMotionRef = useRef<boolean>(readPrefersReducedMotion());
@@ -508,6 +563,7 @@ export const AvatarTauntOverlay: React.FC<AvatarTauntOverlayProps> = ({
           key={flight.id}
           flight={flight}
           reducedMotion={reducedMotionRef.current}
+          onImpact={onFlightImpact}
           onComplete={onFlightComplete}
         />
       ))}
