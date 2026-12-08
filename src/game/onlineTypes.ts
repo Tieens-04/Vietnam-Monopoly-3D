@@ -129,6 +129,14 @@ export interface LobbySeatInfo {
   cosmetics?: PlayerCosmeticLoadout;
 }
 
+export interface OnlineActiveTokenMovement {
+  playerId: number;
+  fromTile: number;
+  path: number[];
+  totalDurationMs: number;
+  remainingMs: number;
+}
+
 export interface OnlineMatchSnapshot {
   players: PlayerState[];
   properties: Record<number, PropertyState>;
@@ -158,6 +166,7 @@ export interface OnlineMatchSnapshot {
   matchCoinRewards?: Record<string, MatchCoinRewardSummary>;
   logs: GameLogEntry[];
   landingCueText: string | null;
+  activeMovement?: OnlineActiveTokenMovement | null;
 }
 
 export interface OnlineRoomSnapshot {

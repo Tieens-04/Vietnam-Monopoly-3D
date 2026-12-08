@@ -127,6 +127,8 @@ const SEAT_SWAP_EXPIRY_MS = 15_000;
 export const BOT_TAKEOVER_EXPIRY_MS = 20_000;
 export const MAX_SPECTATORS_PER_ROOM = 4;
 const MAX_ROOMS = 100;
+export const DEFAULT_MAX_LOBBY_IDLE_MS = 30 * 60_000;
+export const DEFAULT_MAX_GAMEOVER_IDLE_MS = 15 * 60_000;
 const EMOTE_COOLDOWN_MS = 1500;
 const CHAT_COOLDOWN_MS = 800;
 const TAUNT_COOLDOWN_MS = 4000;
@@ -289,6 +291,13 @@ interface MatchRecord {
   seriesRecorded: boolean;
   logs: GameLogEntry[];
   landingCueText: string | null;
+  activeMovement: {
+    playerId: number;
+    fromTile: number;
+    path: number[];
+    startedAtMs: number;
+    durationMs: number;
+  } | null;
   chanceDeck: LuckCard[];
   nextLogId: number;
   missedTurnsByPlayer: Record<number, number>;
@@ -338,6 +347,8 @@ interface RoomRecord {
   botWatchdogKey: string | null;
   botWatchdogAttempts: number;
   cleanupTimer: ReturnType<typeof setTimeout> | null;
+  createdAt: number;
+  lastActivityAt: number;
 }
 
 export interface OnlineRoomManagerOptions {
@@ -347,6 +358,8 @@ export interface OnlineRoomManagerOptions {
   diceRng?: () => [number, number];
   accountStore?: AccountStore;
   verifyAuthToken?: (token: string) => AuthTokenClaims | null;
+  maxLobbyIdleMs?: number;
+  maxGameoverIdleMs?: number;
 }
 
 export class OnlineRoomManager {
@@ -363,6 +376,8 @@ export class OnlineRoomManager {
   private readonly diceRng: () => [number, number];
   private readonly accountStore?: AccountStore;
   private readonly verifyAuthToken?: (token: string) => AuthTokenClaims | null;
+  private readonly maxLobbyIdleMs: number;
+  private readonly maxGameoverIdleMs: number;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
@@ -375,6 +390,8 @@ export class OnlineRoomManager {
     this.generateBotQuip = options.generateBotQuip;
     this.accountStore = options.accountStore;
     this.verifyAuthToken = options.verifyAuthToken;
+    this.maxLobbyIdleMs = options.maxLobbyIdleMs ?? DEFAULT_MAX_LOBBY_IDLE_MS;
+    this.maxGameoverIdleMs = options.maxGameoverIdleMs ?? DEFAULT_MAX_GAMEOVER_IDLE_MS;
     this.diceRng =
       options.diceRng ??
       (() => [Math.floor(Math.random() * 6) + 1, Math.floor(Math.random() * 6) + 1]);
@@ -418,6 +435,9 @@ export class OnlineRoomManager {
 
   private clearMatchTimers(room: RoomRecord): void {
     this.clearPendingTakeoverRequest(room);
+    if (room.match) {
+      room.match.activeMovement = null;
+    }
     for (const t of room.pendingTimers) {
       clearTimeout(t);
     }
@@ -849,6 +869,23 @@ export class OnlineRoomManager {
             : {}),
           logs: room.match.logs,
           landingCueText: room.match.landingCueText,
+          ...(room.match.activeMovement
+            ? (() => {
+                const am = room.match.activeMovement;
+                const remainingMs = Math.max(0, am.startedAtMs + am.durationMs - Date.now());
+                return remainingMs > 0
+                  ? {
+                      activeMovement: {
+                        playerId: am.playerId,
+                        fromTile: am.fromTile,
+                        path: [...am.path],
+                        totalDurationMs: am.durationMs,
+                        remainingMs,
+                      },
+                    }
+                  : {};
+              })()
+            : {}),
         }
       : null;
 
@@ -1021,6 +1058,19 @@ export class OnlineRoomManager {
     return this.clientConnections.get(clientId)?.cookieAuthToken ?? null;
   }
 
+  private findOtherSeatedHumanWithAccount(
+    room: RoomRecord,
+    accountId: string,
+    excludeParticipantId?: string
+  ): HumanSeatRecord | undefined {
+    return room.humans.find(
+      (h) =>
+        !h.explicitlyLeft &&
+        h.participantId !== excludeParticipantId &&
+        h.accountId === accountId
+    );
+  }
+
   private applyParticipantAuthToken(
     room: RoomRecord,
     participantId: string,
@@ -1047,6 +1097,25 @@ export class OnlineRoomManager {
       target.accountUsername = null;
       if (room.status !== 'playing') {
         target.cosmetics = { ...DEFAULT_COSMETIC_LOADOUT };
+      }
+      return null;
+    }
+
+    const isSeatedHuman = room.humans.some(
+      (h) => !h.explicitlyLeft && h.participantId === participantId
+    );
+    if (isSeatedHuman && this.findOtherSeatedHumanWithAccount(room, claims.accountId, participantId)) {
+      target.accountId = null;
+      target.accountUsername = null;
+      if (room.status !== 'playing') {
+        target.cosmetics = { ...DEFAULT_COSMETIC_LOADOUT };
+      }
+      if (target.clientId) {
+        this.sendError(
+          target.clientId,
+          'ACCOUNT_ALREADY_SEATED',
+          'Tài khoản này đã ngồi ở một ghế khác trong phòng.'
+        );
       }
       return null;
     }
@@ -1178,6 +1247,7 @@ export class OnlineRoomManager {
         authSyncSeq: 0,
       };
 
+      const nowMs = Date.now();
       const room: RoomRecord = {
         roomCode,
         status: 'lobby',
@@ -1208,6 +1278,8 @@ export class OnlineRoomManager {
         botWatchdogKey: null,
         botWatchdogAttempts: 0,
         cleanupTimer: null,
+        createdAt: nowMs,
+        lastActivityAt: nowMs,
       };
 
       this.rooms.set(roomCode, room);
@@ -1252,6 +1324,7 @@ export class OnlineRoomManager {
         this.sendError(clientId, 'MATCH_ALREADY_ENDED', 'Ván đấu trong phòng này đã kết thúc.');
         return;
       }
+      room.lastActivityAt = Date.now();
 
       const existingSeat = room.humans.find((h) => h.clientId === clientId && !h.explicitlyLeft);
       if (existingSeat) {
@@ -1495,6 +1568,7 @@ export class OnlineRoomManager {
       record.connected = true;
       record.micEnabled = false;
       record.disconnectedAt = null;
+      room.lastActivityAt = Date.now();
       this.clientSessions.set(clientId, {
         roomCode: room.roomCode,
         sessionToken: record.sessionToken,
@@ -1588,6 +1662,7 @@ export class OnlineRoomManager {
       this.sendError(clientId, 'SESSION_EXPIRED', 'Không tìm thấy vị trí của bạn trong phòng.');
       return;
     }
+    room.lastActivityAt = Date.now();
 
     if (msg.type === 'LEAVE_ROOM') {
       this.handleExplicitLeave(room, participant, clientId);
@@ -1725,6 +1800,17 @@ export class OnlineRoomManager {
           return;
         }
         const spectator = participant.spectator;
+        if (
+          spectator.accountId &&
+          this.findOtherSeatedHumanWithAccount(room, spectator.accountId, spectator.participantId)
+        ) {
+          this.sendError(
+            clientId,
+            'ACCOUNT_ALREADY_SEATED',
+            'Tài khoản này đã ngồi ở một ghế khác trong phòng.'
+          );
+          return;
+        }
         room.spectators = room.spectators.filter((s) => s !== spectator);
         const tokenType = this.pickAvailableToken(room);
         const hasActiveHost = room.humans.some(
@@ -3201,6 +3287,7 @@ export class OnlineRoomManager {
       seriesRecorded: false,
       logs: initLogs,
       landingCueText: null,
+      activeMovement: null,
       chanceDeck: shuffleCards(CHANCE_CARDS),
       nextLogId: initLogs.length + 1,
       missedTurnsByPlayer: {},
@@ -3762,6 +3849,45 @@ export class OnlineRoomManager {
     );
   }
 
+  private async emitTokenMovementAndWait(
+    room: RoomRecord,
+    match: MatchRecord,
+    player: PlayerState,
+    fromTile: number,
+    path: number[],
+    speedMultiplier: number,
+    waitMs: number,
+    epoch: number
+  ): Promise<boolean> {
+    if (path.length > 0) {
+      this.emitVisualEvent(room, {
+        kind: 'TOKEN_MOVED',
+        playerId: player.id,
+        path,
+        speedMultiplier,
+      });
+      match.activeMovement = {
+        playerId: player.id,
+        fromTile,
+        path: [...path],
+        startedAtMs: Date.now(),
+        durationMs: Math.max(0, Math.round(waitMs * this.timingScale)),
+      };
+    } else {
+      match.activeMovement = null;
+    }
+    this.broadcastSnapshot(room);
+    if (waitMs <= 0) {
+      match.activeMovement = null;
+      return true;
+    }
+    const ok = await this.waitRoomBeat(room, waitMs, epoch);
+    if (room.match === match) {
+      match.activeMovement = null;
+    }
+    return ok;
+  }
+
   private async commitDiceRollOutcome(
     room: RoomRecord,
     player: PlayerState,
@@ -3785,15 +3911,20 @@ export class OnlineRoomManager {
         'negative'
       );
       this.setTurnPhase(match, 'MOVING_TOKEN');
-      this.emitVisualEvent(room, {
-        kind: 'TOKEN_MOVED',
-        playerId: player.id,
-        path: [LOST_ISLAND_TILE_INDEX],
-        speedMultiplier: 1,
-      });
-      this.broadcastSnapshot(room);
-
-      if (!(await this.waitRoomBeat(room, 650, epoch))) return;
+      if (
+        !(await this.emitTokenMovementAndWait(
+          room,
+          match,
+          player,
+          player.position,
+          [LOST_ISLAND_TILE_INDEX],
+          1,
+          650,
+          epoch
+        ))
+      ) {
+        return;
+      }
 
       player.position = LOST_ISLAND_TILE_INDEX;
       player.inJail = true;
@@ -3831,16 +3962,21 @@ export class OnlineRoomManager {
 
     const { path, finalTile, passedStart } = computeForwardSteps(player.position, moveSteps);
     this.setTurnPhase(match, 'MOVING_TOKEN');
-    this.emitVisualEvent(room, {
-      kind: 'TOKEN_MOVED',
-      playerId: player.id,
-      path,
-      speedMultiplier: 1,
-    });
-    this.broadcastSnapshot(room);
-
     const { totalWaitMs } = computeTokenHopTiming(path.length, 1);
-    if (!(await this.waitRoomBeat(room, totalWaitMs, epoch))) return;
+    if (
+      !(await this.emitTokenMovementAndWait(
+        room,
+        match,
+        player,
+        player.position,
+        path,
+        1,
+        totalWaitMs,
+        epoch
+      ))
+    ) {
+      return;
+    }
 
     player.position = finalTile;
     if (passedStart) {
@@ -4514,19 +4650,20 @@ export class OnlineRoomManager {
     );
 
     this.setTurnPhase(match, 'MOVING_TOKEN');
-    if (path.length > 0) {
-      this.emitVisualEvent(room, {
-        kind: 'TOKEN_MOVED',
-        playerId: player.id,
+    const waitMs = path.length > 0 ? computeTokenHopTiming(path.length, 1.25).totalWaitMs : 0;
+    if (
+      !(await this.emitTokenMovementAndWait(
+        room,
+        match,
+        player,
+        player.position,
         path,
-        speedMultiplier: 1.25,
-      });
-    }
-    this.broadcastSnapshot(room);
-
-    if (path.length > 0) {
-      const { totalWaitMs } = computeTokenHopTiming(path.length, 1.25);
-      if (!(await this.waitRoomBeat(room, totalWaitMs, epoch))) return;
+        1.25,
+        waitMs,
+        epoch
+      ))
+    ) {
+      return;
     }
 
     player.position = targetTile;
@@ -4651,14 +4788,20 @@ export class OnlineRoomManager {
     } else if (eff.type === 'GO_TO_JAIL') {
       this.emitSound(room, 'jailAlert');
       this.setTurnPhase(match, 'MOVING_TOKEN');
-      this.emitVisualEvent(room, {
-        kind: 'TOKEN_MOVED',
-        playerId: player.id,
-        path: [LOST_ISLAND_TILE_INDEX],
-        speedMultiplier: 1,
-      });
-      this.broadcastSnapshot(room);
-      if (!(await this.waitRoomBeat(room, 650, epoch))) return;
+      if (
+        !(await this.emitTokenMovementAndWait(
+          room,
+          match,
+          player,
+          player.position,
+          [LOST_ISLAND_TILE_INDEX],
+          1,
+          650,
+          epoch
+        ))
+      ) {
+        return;
+      }
       player.position = LOST_ISLAND_TILE_INDEX;
       player.inJail = true;
       player.jailTurns = 0;
@@ -4669,18 +4812,20 @@ export class OnlineRoomManager {
     } else if (eff.type === 'MOVE_TO') {
       const { path, passedStart } = computePathToTile(player.position, eff.targetTile, eff.collectStart);
       this.setTurnPhase(match, 'MOVING_TOKEN');
-      if (path.length > 0) {
-        this.emitVisualEvent(room, {
-          kind: 'TOKEN_MOVED',
-          playerId: player.id,
+      const waitMs = path.length > 0 ? computeTokenHopTiming(path.length, 1).totalWaitMs : 0;
+      if (
+        !(await this.emitTokenMovementAndWait(
+          room,
+          match,
+          player,
+          player.position,
           path,
-          speedMultiplier: 1,
-        });
-      }
-      this.broadcastSnapshot(room);
-      if (path.length > 0) {
-        const { totalWaitMs } = computeTokenHopTiming(path.length, 1);
-        if (!(await this.waitRoomBeat(room, totalWaitMs, epoch))) return;
+          1,
+          waitMs,
+          epoch
+        ))
+      ) {
+        return;
       }
       player.position = eff.targetTile;
       if (passedStart) {
@@ -4716,18 +4861,20 @@ export class OnlineRoomManager {
     } else if (eff.type === 'GO_TO_WORLD_TOUR') {
       const { path, passedStart } = computePathToTile(player.position, WORLD_TOUR_TILE_INDEX, true);
       this.setTurnPhase(match, 'MOVING_TOKEN');
-      if (path.length > 0) {
-        this.emitVisualEvent(room, {
-          kind: 'TOKEN_MOVED',
-          playerId: player.id,
+      const waitMs = path.length > 0 ? computeTokenHopTiming(path.length, 1).totalWaitMs : 0;
+      if (
+        !(await this.emitTokenMovementAndWait(
+          room,
+          match,
+          player,
+          player.position,
           path,
-          speedMultiplier: 1,
-        });
-      }
-      this.broadcastSnapshot(room);
-      if (path.length > 0) {
-        const { totalWaitMs } = computeTokenHopTiming(path.length, 1);
-        if (!(await this.waitRoomBeat(room, totalWaitMs, epoch))) return;
+          1,
+          waitMs,
+          epoch
+        ))
+      ) {
+        return;
       }
       player.position = WORLD_TOUR_TILE_INDEX;
       if (passedStart) {
@@ -5248,6 +5395,7 @@ export class OnlineRoomManager {
     match.matchWinnerResult = result;
     this.setTurnPhase(match, 'GAME_OVER');
     room.status = 'gameover';
+    room.lastActivityAt = Date.now();
     match.postMatchAwards = computePostMatchAwards(match.players, match.statsByPlayerId);
 
     if (match.matchMode === 'TEAMS_2V2') {
@@ -5298,7 +5446,9 @@ export class OnlineRoomManager {
     const participatingHumans = room.humans.filter(
       (h) => !h.explicitlyLeft && h.playerId !== null
     );
-    const humanCount = participatingHumans.length;
+    const uniqueHumanCount = new Set(
+      participatingHumans.map((h) => (h.accountId ? `acc:${h.accountId}` : `p:${h.participantId}`))
+    ).size;
 
     if (this.accountStore && participatingHumans.some((h) => h.accountId)) {
       const ffaRanked =
@@ -5314,6 +5464,19 @@ export class OnlineRoomManager {
               result.effectiveCashByPlayerId
             );
       const winningTeamId = result.winningTeamId ?? result.winner.teamId;
+
+      const bestByAccount = new Map<
+        string,
+        {
+          participantId: string;
+          accountId: string;
+          rankIndex: number;
+          isTeamMode: boolean;
+          isTeamWinner: boolean;
+          awardsCount: number;
+          wonMatch: boolean;
+        }
+      >();
 
       for (const h of participatingHumans) {
         if (!h.accountId || h.playerId === null) continue;
@@ -5334,15 +5497,37 @@ export class OnlineRoomManager {
         const wonMatch = isTeamMode ? isTeamWinner : rankIndex === 0;
         const awardsCount = match.postMatchAwards.filter((a) => a.playerId === h.playerId).length;
 
-        void this.settleParticipantMatchCoins(room, match, matchKey, h.participantId, h.accountId, {
-          turnCount: match.turnCount,
-          rankIndex,
-          isTeamMode,
-          isTeamWinner,
-          humanCount,
-          awardsCount,
-          wonMatch,
-        });
+        const prev = bestByAccount.get(h.accountId);
+        if (!prev || rankIndex < prev.rankIndex) {
+          bestByAccount.set(h.accountId, {
+            participantId: h.participantId,
+            accountId: h.accountId,
+            rankIndex,
+            isTeamMode,
+            isTeamWinner,
+            awardsCount,
+            wonMatch,
+          });
+        }
+      }
+
+      for (const entry of bestByAccount.values()) {
+        void this.settleParticipantMatchCoins(
+          room,
+          match,
+          matchKey,
+          entry.participantId,
+          entry.accountId,
+          {
+            turnCount: match.turnCount,
+            rankIndex: entry.rankIndex,
+            isTeamMode: entry.isTeamMode,
+            isTeamWinner: entry.isTeamWinner,
+            humanCount: uniqueHumanCount,
+            awardsCount: entry.awardsCount,
+            wonMatch: entry.wonMatch,
+          }
+        );
       }
     }
   }
@@ -5766,10 +5951,43 @@ export class OnlineRoomManager {
     }
   }
 
+  private evictIdleRoom(room: RoomRecord): void {
+    for (const h of room.humans) {
+      if (h.connected && h.clientId && !h.explicitlyLeft) {
+        this.sendError(
+          h.clientId,
+          'ROOM_EXPIRED',
+          'Phòng chơi đã tự động đóng do không hoạt động.'
+        );
+        this.clearClientTracking(h.clientId);
+      }
+    }
+    for (const s of room.spectators) {
+      if (s.connected && s.clientId) {
+        this.sendError(
+          s.clientId,
+          'ROOM_EXPIRED',
+          'Phòng chơi đã tự động đóng do không hoạt động.'
+        );
+        this.clearClientTracking(s.clientId);
+      }
+    }
+    this.clearRoomTimers(room);
+    this.rooms.delete(room.roomCode);
+  }
+
   public tickOneSecond(): void {
     if (this.disposed) return;
     const now = Date.now();
-    for (const room of this.rooms.values()) {
+    for (const room of Array.from(this.rooms.values())) {
+      if (
+        (room.status === 'lobby' && now - room.lastActivityAt >= this.maxLobbyIdleMs) ||
+        (room.status === 'gameover' && now - room.lastActivityAt >= this.maxGameoverIdleMs)
+      ) {
+        this.evictIdleRoom(room);
+        continue;
+      }
+
       const spectatorEvicted = this.evictStaleSpectators(room, now);
 
       if (room.status === 'lobby' || room.status === 'gameover') {

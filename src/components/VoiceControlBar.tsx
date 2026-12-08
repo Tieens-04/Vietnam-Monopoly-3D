@@ -27,6 +27,8 @@ export interface VoiceControlBarProps {
   onSetPeerMuted: (participantId: string, muted: boolean) => void;
   onSetPeerVolume: (participantId: string, volume: number) => void;
   onReconnectVoice?: () => void;
+  micDisabled?: boolean;
+  micDisabledReason?: string;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -86,6 +88,8 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
   onSetPeerMuted,
   onSetPeerVolume,
   onReconnectVoice,
+  micDisabled = false,
+  micDisabledReason,
 }) => {
   const [localPopoverOpen, setLocalPopoverOpen] = useState(false);
   const [stalledConnectionWarning, setStalledConnectionWarning] = useState(false);
@@ -146,7 +150,7 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
   }, [voiceState.permissionStatus, setPopoverOpen]);
 
   useEffect(() => {
-    if (voiceState.inputMode !== 'push_to_talk') {
+    if (voiceState.inputMode !== 'push_to_talk' || micDisabled) {
       releaseAllPtt();
       return;
     }
@@ -211,7 +215,7 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       releaseAllPtt();
     };
-  }, [voiceState.inputMode, releaseAllPtt]);
+  }, [voiceState.inputMode, micDisabled, releaseAllPtt]);
 
   useEffect(() => {
     if (!popoverOpen) return;
@@ -358,6 +362,7 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
     voiceState.permissionStatus === 'unsupported';
 
   const handleMicClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (micDisabled) return;
     if (event.detail > 0) {
       event.currentTarget.blur();
     }
@@ -370,6 +375,7 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
   };
 
   const handleMicPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (micDisabled) return;
     if (voiceState.inputMode !== 'push_to_talk') return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     try {
@@ -400,19 +406,23 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
     handleMicPointerRelease();
   };
 
-  const micButtonAriaLabel = isPttMode
-    ? isMicActive
-      ? 'Đang truyền giọng nói (Nhả để tắt)'
-      : 'Giữ để nói hoặc nhấn giữ phím V'
-    : voiceState.micEnabled
-      ? 'Tắt Micro'
-      : 'Bật Micro';
+  const micButtonAriaLabel = micDisabled
+    ? micDisabledReason || 'Micro tạm khóa ở chế độ chỉ nghe'
+    : isPttMode
+      ? isMicActive
+        ? 'Đang truyền giọng nói (Nhả để tắt)'
+        : 'Giữ để nói hoặc nhấn giữ phím V'
+      : voiceState.micEnabled
+        ? 'Tắt Micro'
+        : 'Bật Micro';
 
-  const micButtonTitle = isPttMode
-    ? 'Giữ để nói [Phím V]'
-    : voiceState.micEnabled
-      ? 'Nhấn để tắt Micro'
-      : 'Nhấn để bật Micro';
+  const micButtonTitle = micDisabled
+    ? micDisabledReason || 'Chế độ chỉ nghe'
+    : isPttMode
+      ? 'Giữ để nói [Phím V]'
+      : voiceState.micEnabled
+        ? 'Nhấn để tắt Micro'
+        : 'Nhấn để bật Micro';
 
   const permissionWarningBanner = (() => {
     if (voiceState.permissionStatus === 'insecure_context') {
@@ -461,6 +471,7 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
             data-testid="bt-voice-mic-btn"
             data-voice-mode={voiceState.inputMode}
             data-mic-enabled={String(voiceState.micEnabled)}
+            disabled={micDisabled}
             aria-pressed={isMicActive}
             aria-label={micButtonAriaLabel}
             title={micButtonTitle}
@@ -469,8 +480,10 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
             onPointerUp={handleMicPointerRelease}
             onPointerCancel={handleMicPointerRelease}
             onPointerLeave={handleMicPointerLeave}
-            className={`bt-utility-rail-btn relative z-10 h-11 w-11 rounded-xl flex items-center justify-center cursor-pointer select-none touch-none transition-all ${
-              isMicActive ? 'bt-btn-green' : 'bt-float-circle-cyan'
+            className={`bt-utility-rail-btn relative z-10 h-11 w-11 rounded-xl flex items-center justify-center select-none touch-none transition-all ${
+              micDisabled
+                ? 'bg-[#efece4] border border-[#d5cec0] opacity-55 cursor-not-allowed'
+                : `cursor-pointer ${isMicActive ? 'bt-btn-green' : 'bt-float-circle-cyan'}`
             } ${speakingRingClass}`}
           >
             {isMicActive ? (
@@ -532,6 +545,7 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
             data-testid="bt-voice-mic-btn"
             data-voice-mode={voiceState.inputMode}
             data-mic-enabled={String(voiceState.micEnabled)}
+            disabled={micDisabled}
             aria-pressed={isMicActive}
             aria-label={micButtonAriaLabel}
             title={micButtonTitle}
@@ -540,8 +554,14 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
             onPointerUp={handleMicPointerRelease}
             onPointerCancel={handleMicPointerRelease}
             onPointerLeave={handleMicPointerLeave}
-            className={`relative px-2.5 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 cursor-pointer select-none touch-none whitespace-nowrap transition-all ${
-              isMicActive ? 'bt-btn-green' : 'bg-white border border-[#d5cec0] text-[#141c2b] hover:bg-[#faf8f3]'
+            className={`relative px-2.5 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 select-none touch-none whitespace-nowrap transition-all ${
+              micDisabled
+                ? 'bg-[#efece4] border border-[#d5cec0] text-[#64748b] opacity-60 cursor-not-allowed'
+                : `cursor-pointer ${
+                    isMicActive
+                      ? 'bt-btn-green'
+                      : 'bg-white border border-[#d5cec0] text-[#141c2b] hover:bg-[#faf8f3]'
+                  }`
             } ${speakingRingClass}`}
           >
             {isMicActive ? (

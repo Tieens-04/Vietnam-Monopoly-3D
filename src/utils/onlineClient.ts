@@ -318,6 +318,7 @@ export function useOnlineMultiplayer(
       if (msg.type === 'ERROR') {
         if (
           msg.code === 'ROOM_NOT_FOUND' ||
+          msg.code === 'ROOM_EXPIRED' ||
           msg.code === 'SESSION_EXPIRED' ||
           msg.code === 'NOT_IN_ROOM' ||
           msg.code === 'SESSION_REPLACED' ||

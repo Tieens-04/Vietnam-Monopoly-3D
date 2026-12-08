@@ -473,6 +473,8 @@ export default function App() {
   const viewScreenStateRef = useRef<GameScreenState>(screenState);
   const onlineParticipantIdRef = useRef<string | null>(null);
   const onlineRoomStatusRef = useRef<string | null>(null);
+  const onlineMatchTurnRef = useRef<number>(1);
+  const lastOnlineMoveKeyRef = useRef<string | null>(null);
   const chatDrawerOpenRef = useRef<boolean>(false);
   const voiceClientRef = useRef<VoiceMeshClient | null>(null);
   const pendingRtcSignalsRef = useRef<
@@ -519,6 +521,7 @@ export default function App() {
     }
 
     if (event.kind === 'TOKEN_MOVED') {
+      lastOnlineMoveKeyRef.current = `${onlineMatchTurnRef.current}:${event.playerId}:${event.path.join(',')}`;
       const mover = viewPlayersForVisualRef.current.find(
         (p) => p.id === event.playerId
       );
@@ -939,6 +942,39 @@ export default function App() {
     }
   }, [online.roomSnapshot?.status, onlineRoomCode, onlineMatch?.turnCount, myMatchCoinReward]);
   const isOnlineMatch = Boolean(onlineMatch);
+  onlineMatchTurnRef.current = onlineMatch?.turnCount ?? 1;
+
+  const isSpectatorMicLocked = Boolean(
+    isOnlineMatch && online.isSpectator && online.roomSnapshot?.status === 'playing'
+  );
+  useEffect(() => {
+    if (isSpectatorMicLocked && voiceClientRef.current) {
+      void voiceClientRef.current.disableMic();
+    }
+  }, [isSpectatorMicLocked]);
+
+  useEffect(() => {
+    const am = onlineMatch?.activeMovement;
+    if (
+      !onlineMatch ||
+      onlineMatch.turnPhase !== 'MOVING_TOKEN' ||
+      !am ||
+      am.remainingMs <= 120 ||
+      am.path.length === 0
+    ) {
+      return;
+    }
+    const moveKey = `${onlineMatch.turnCount}:${am.playerId}:${am.path.join(',')}`;
+    if (lastOnlineMoveKeyRef.current === moveKey) {
+      return;
+    }
+    lastOnlineMoveKeyRef.current = moveKey;
+    const ratio = Math.min(1, Math.max(0.15, am.remainingMs / Math.max(1, am.totalDurationMs)));
+    const remainingSteps = Math.max(1, Math.round(am.path.length * ratio));
+    const remainingPath = am.path.slice(am.path.length - remainingSteps);
+    const speedMultiplier = Math.max(0.85, Math.min(2.2, (remainingPath.length * 140) / am.remainingMs));
+    void canvasRef.current?.animateTokenPath(am.playerId, remainingPath, speedMultiplier);
+  }, [online.snapshotSeq, onlineMatch]);
   const isOnlineConnectedAndSynced =
     !isOnlineMatch || (online.connectionStatus === 'connected' && online.isSynced);
   const isOnlineConnectedAndSyncedRef = useRef<boolean>(isOnlineConnectedAndSynced);
@@ -5684,6 +5720,8 @@ export default function App() {
         onSetPeerMuted={handleSetVoicePeerMuted}
         onSetPeerVolume={handleSetVoicePeerVolume}
         onReconnectVoice={handleReconnectVoice}
+        micDisabled={isSpectatorMicLocked}
+        micDisabledReason="Khán giả chỉ nghe thoại trong lúc ván đấu đang diễn ra"
       />
     ) : undefined;
 
@@ -5702,6 +5740,8 @@ export default function App() {
         onSetPeerMuted={handleSetVoicePeerMuted}
         onSetPeerVolume={handleSetVoicePeerVolume}
         onReconnectVoice={handleReconnectVoice}
+        micDisabled={isSpectatorMicLocked}
+        micDisabledReason="Khán giả chỉ nghe thoại trong lúc ván đấu đang diễn ra"
       />
     ) : undefined;
 
