@@ -1403,3 +1403,91 @@ test('Phase 3 Task 4: sendBoardTaunt, sendTilePing, resetSeriesScore payloads, c
     env.restore();
   }
 });
+
+test('Phase 2 Task 2: VOICE_STATE_CHANGED patches participant and spectator micEnabled without bumping snapshotSeq or resetting chatMessages', () => {
+  const env = installBrowserShims({ initialUrl: 'http://localhost:3099/' });
+  const hook = mountHook(() => useOnlineMultiplayer());
+
+  try {
+    hook.current.createRoom({
+      playerName: 'Host',
+      tokenType: 'car',
+      maxPlayers: 2,
+      startingCash: 2_000_000,
+      fillBots: false,
+    });
+    const ws = MockWebSocket.instances[0];
+    ws.simulateOpen();
+
+    const baseSnap = makeRoomSnapshot('VOIC');
+    baseSnap.participants = [
+      {
+        participantId: 'p_host0001',
+        playerName: 'Host',
+        role: 'player',
+        seatIndex: 0,
+        playerId: 0,
+        tokenType: 'car',
+        connected: true,
+        isHost: true,
+        ready: true,
+        micEnabled: false,
+      },
+      {
+        participantId: 'p_spec0002',
+        playerName: 'Spec',
+        role: 'spectator',
+        seatIndex: null,
+        playerId: null,
+        tokenType: null,
+        connected: true,
+        isHost: false,
+        ready: false,
+        micEnabled: false,
+      },
+    ];
+    baseSnap.spectators = [baseSnap.participants[1]];
+    baseSnap.chatHistory = [
+      {
+        id: 1,
+        participantId: 'p_host0001',
+        playerId: 0,
+        senderName: 'Host',
+        senderColor: '#F5B800',
+        role: 'player',
+        channel: 'ALL',
+        text: 'Hello',
+        createdAt: 1000,
+      },
+    ];
+
+    ws.simulateMessage({
+      type: 'ROOM_JOINED',
+      roomCode: 'VOIC',
+      sessionToken: 'token-voic-123456',
+      yourParticipantId: 'p_host0001',
+      yourSeatIndex: 0,
+      yourPlayerId: 0,
+      snapshot: baseSnap,
+    });
+
+    const seqBefore = hook.current.snapshotSeq;
+    ws.simulateMessage({
+      type: 'VOICE_STATE_CHANGED',
+      participantId: 'p_spec0002',
+      micEnabled: true,
+    });
+
+    assert.equal(hook.current.snapshotSeq, seqBefore);
+    assert.equal(hook.current.chatMessages.length, 1);
+    assert.equal(
+      hook.current.roomSnapshot?.participants.find((p) => p.participantId === 'p_spec0002')
+        ?.micEnabled,
+      true
+    );
+    assert.equal(hook.current.roomSnapshot?.spectators[0].micEnabled, true);
+  } finally {
+    hook.unmount();
+    env.restore();
+  }
+});

@@ -1188,17 +1188,29 @@ export class VoiceMeshClient {
   }
 
   private adoptAssociatedAudioTransceiver(peer: PeerRecord): void {
+    const transceivers = peer.pc.getTransceivers?.() ?? [];
     const localTransceiver = peer.audioTransceiver;
+    if (!localTransceiver) {
+      const associatedRemote = transceivers.find(
+        (t) =>
+          t.mid !== null &&
+          t.mid !== undefined &&
+          this.isAudioTransceiver(peer, t)
+      );
+      if (associatedRemote) {
+        peer.audioTransceiver = associatedRemote;
+        peer.audioSender = associatedRemote.sender;
+      }
+      return;
+    }
+
     if (
-      !localTransceiver ||
       (localTransceiver.mid !== null && localTransceiver.mid !== undefined) ||
-      localTransceiver.sender?.track ||
-      typeof localTransceiver.stop !== 'function'
+      localTransceiver.sender?.track
     ) {
       return;
     }
 
-    const transceivers = peer.pc.getTransceivers?.() ?? [];
     const associatedRemote = transceivers.find(
       (t) =>
         t !== localTransceiver &&
@@ -1209,11 +1221,12 @@ export class VoiceMeshClient {
     if (!associatedRemote) return;
 
     try {
-      localTransceiver.stop();
+      // Setting direction='inactive' avoids Chromium's infinite onnegotiationneeded loop triggered by calling stop() on an unassociated transceiver.
+      localTransceiver.direction = 'inactive';
       peer.audioTransceiver = associatedRemote;
       peer.audioSender = associatedRemote.sender;
     } catch {
-      // Ignore if browser rejects stopping unassociated transceiver
+      // Ignore if browser rejects updating unassociated transceiver direction
     }
   }
 

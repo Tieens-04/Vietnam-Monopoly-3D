@@ -979,6 +979,19 @@ export class OnlineRoomManager {
     }
   }
 
+  private broadcastMessageToRoom(room: RoomRecord, msg: ServerToClientMessage): void {
+    for (const h of room.humans) {
+      if (h.connected && h.clientId && !h.explicitlyLeft) {
+        this.sendMessage(h.clientId, msg);
+      }
+    }
+    for (const s of room.spectators) {
+      if (s.connected && s.clientId) {
+        this.sendMessage(s.clientId, msg);
+      }
+    }
+  }
+
   private emitVisualEvent(
     room: RoomRecord,
     eventPayload:
@@ -2775,13 +2788,26 @@ export class OnlineRoomManager {
     }
 
     if (msg.type === 'UPDATE_VOICE_STATE') {
+      const nextMic = Boolean(msg.micEnabled);
+      let participantId: string;
+      let prevMic: boolean;
       if (participant.kind === 'human') {
         if (participant.seat.explicitlyLeft) return;
-        participant.seat.micEnabled = Boolean(msg.micEnabled);
+        participantId = participant.seat.participantId;
+        prevMic = participant.seat.micEnabled;
+        if (prevMic === nextMic) return;
+        participant.seat.micEnabled = nextMic;
       } else {
-        participant.spectator.micEnabled = Boolean(msg.micEnabled);
+        participantId = participant.spectator.participantId;
+        prevMic = participant.spectator.micEnabled;
+        if (prevMic === nextMic) return;
+        participant.spectator.micEnabled = nextMic;
       }
-      this.broadcastSnapshot(room);
+      this.broadcastMessageToRoom(room, {
+        type: 'VOICE_STATE_CHANGED',
+        participantId,
+        micEnabled: nextMic,
+      });
       return;
     }
 

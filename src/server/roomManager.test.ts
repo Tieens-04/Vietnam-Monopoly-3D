@@ -4007,21 +4007,33 @@ test('Chat channel security: TEAM chat stays isolated in TEAMS_2V2 across live e
       text: 'Đội 0 bàn chiến thuật sảnh chờ',
     });
 
-    // UPDATE_VOICE_STATE toggles micEnabled in participants snapshot
+    // UPDATE_VOICE_STATE broadcasts lightweight VOICE_STATE_CHANGED delta without full ROOM_SNAPSHOT
+    const c2Join = (allByClient.get('c2') || []).find((m) => m.type === 'ROOM_JOINED');
+    assert.equal(c2Join?.type, 'ROOM_JOINED');
+    if (!c2Join || c2Join.type !== 'ROOM_JOINED') return;
     manager.handleClientMessage('c2', {
       type: 'UPDATE_VOICE_STATE',
       micEnabled: true,
     });
-    const c0SnapAfterMic = latestByClient.get('c0');
-    assert.equal(c0SnapAfterMic?.type, 'ROOM_SNAPSHOT');
-    if (!c0SnapAfterMic || c0SnapAfterMic.type !== 'ROOM_SNAPSHOT') return;
-    assert.equal(
-      c0SnapAfterMic.snapshot.participants.find((p) => p.seatIndex === 2)?.micEnabled,
-      true
+    const c0VoiceMsg = (allByClient.get('c0') || []).find(
+      (m) => m.type === 'VOICE_STATE_CHANGED'
     );
+    assert.deepEqual(c0VoiceMsg, {
+      type: 'VOICE_STATE_CHANGED',
+      participantId: c2Join.yourParticipantId,
+      micEnabled: true,
+    });
+    // No-op when mic state is unchanged -> no duplicate VOICE_STATE_CHANGED emitted
+    const c0VoiceCountBefore = (allByClient.get('c0') || []).filter(
+      (m) => m.type === 'VOICE_STATE_CHANGED'
+    ).length;
+    manager.handleClientMessage('c2', {
+      type: 'UPDATE_VOICE_STATE',
+      micEnabled: true,
+    });
     assert.equal(
-      c0SnapAfterMic.snapshot.participants.find((p) => p.seatIndex === 1)?.micEnabled,
-      false
+      (allByClient.get('c0') || []).filter((m) => m.type === 'VOICE_STATE_CHANGED').length,
+      c0VoiceCountBefore
     );
 
     // Start 2v2 match
@@ -4459,20 +4471,19 @@ test('RECONNECT_ROOM resets micEnabled to false on active-session replacement an
       tokenType: 'yacht',
     });
 
-    // Enable mic on Tab 1 ('c1')
+    // Enable mic on Tab 1 ('c1') -> emits lightweight VOICE_STATE_CHANGED delta
     manager.handleClientMessage('c1', {
       type: 'UPDATE_VOICE_STATE',
       micEnabled: true,
     });
-    const c2SnapWithMicOn = latestByClient.get('c2');
-    assert.equal(c2SnapWithMicOn?.type, 'ROOM_SNAPSHOT');
-    if (!c2SnapWithMicOn || c2SnapWithMicOn.type !== 'ROOM_SNAPSHOT') return;
-    assert.equal(
-      c2SnapWithMicOn.snapshot.participants.find(
-        (p) => p.participantId === c1Join.yourParticipantId
-      )?.micEnabled,
-      true
+    const c2VoiceWithMicOn = (allByClient.get('c2') || []).find(
+      (m) => m.type === 'VOICE_STATE_CHANGED'
     );
+    assert.deepEqual(c2VoiceWithMicOn, {
+      type: 'VOICE_STATE_CHANGED',
+      participantId: c1Join.yourParticipantId,
+      micEnabled: true,
+    });
 
     // Tab 2 ('c1-tab2') takes over active session via RECONNECT_ROOM before Tab 1 closes
     manager.handleClientMessage('c1-tab2', {
@@ -5781,17 +5792,17 @@ test('Spectator admission & cap 4: admits up to 4 spectators in playing/full lob
       assert.equal(s5Err.code, 'ROOM_FULL');
     }
 
-    // Spectator toggles mic ON, disconnects, reconnects -> keeps participantId & resets micEnabled=false
+    // Spectator toggles mic ON (emits VOICE_STATE_CHANGED), disconnects, reconnects -> keeps participantId & resets micEnabled=false
     manager.handleClientMessage('s1', { type: 'UPDATE_VOICE_STATE', micEnabled: true });
-    const withMicOn = latestByClient.get('p1');
-    assert.equal(withMicOn?.type, 'ROOM_SNAPSHOT');
-    if (withMicOn?.type === 'ROOM_SNAPSHOT') {
-      assert.equal(
-        withMicOn.snapshot.spectators.find((s) => s.participantId === specJoinInfos[0].participantId)
-          ?.micEnabled,
-        true
-      );
-    }
+    const specVoiceOn = (allByClient.get('p1') || []).find(
+      (m) =>
+        m.type === 'VOICE_STATE_CHANGED' && m.participantId === specJoinInfos[0].participantId
+    );
+    assert.deepEqual(specVoiceOn, {
+      type: 'VOICE_STATE_CHANGED',
+      participantId: specJoinInfos[0].participantId,
+      micEnabled: true,
+    });
     manager.handleDisconnect('s1');
     manager.handleClientMessage('s1-re', {
       type: 'RECONNECT_ROOM',
