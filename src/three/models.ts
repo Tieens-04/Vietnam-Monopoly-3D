@@ -16,7 +16,6 @@ import {
 } from './gltfAssetPool';
 import {
   create3DTaxGrassTexture,
-  createBoulevardRoadTexture,
   createBusinessTourPitchTexture,
   createCardDeckTopTexture,
   createCountdownClockBoardTexture,
@@ -28,16 +27,11 @@ export interface NightLightingPalette {
   houseWindowMat: THREE.MeshStandardMaterial;
   hotelWindowMat: THREE.MeshStandardMaterial;
   hotelBeaconMat: THREE.MeshStandardMaterial;
-  skylineTowerMat: THREE.MeshStandardMaterial;
-  cityBuildingWinMat: THREE.MeshStandardMaterial;
   streetLampBulbMat: THREE.MeshStandardMaterial;
   streetLampHaloMat: THREE.MeshBasicMaterial;
   lanternSilkMat: THREE.MeshStandardMaterial;
   fountainWaterMat: THREE.MeshStandardMaterial;
-  balloonGlowMat: THREE.MeshStandardMaterial;
   tokenHeadlightMat: THREE.MeshStandardMaterial;
-  oceanMat: THREE.MeshStandardMaterial;
-  islandMat: THREE.MeshStandardMaterial;
   lawnMat: THREE.MeshStandardMaterial;
   starMat: THREE.PointsMaterial;
   skyDomeUniforms: {
@@ -51,6 +45,7 @@ export interface NightLightingPalette {
     uNightTop: { value: THREE.Color };
     uNightBottom: { value: THREE.Color };
   };
+  dispose: () => void;
 }
 
 export interface BoulevardCarAnim {
@@ -137,119 +132,97 @@ export function createNightLightingPalette(maxAnisotropy = 4): NightLightingPale
     'rgba(217, 119, 6, 0.42)',
     'rgba(217, 119, 6, 0)'
   );
-  const tabletopTex = createBoulevardRoadTexture(maxAnisotropy);
   const pitchTex = createBusinessTourPitchTexture(maxAnisotropy);
 
-  return {
-    houseWindowMat: new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
+  const houseWindowMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.45,
+    metalness: 0.1,
+    emissive: 0xfbbf24,
+    emissiveIntensity: 0,
+  });
+  const hotelWindowMat = new THREE.MeshStandardMaterial({
+    color: 0xe0f2fe,
+    roughness: 0.35,
+    metalness: 0.15,
+    emissive: 0xfde047,
+    emissiveIntensity: 0,
+  });
+  const hotelBeaconMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.35,
+    metalness: 0.45,
+    emissive: 0xfef08a,
+    emissiveIntensity: 0,
+  });
+  const streetLampBulbMat = new THREE.MeshStandardMaterial({
+    color: 0xfef9c3,
+    roughness: 0.4,
+    metalness: 0.05,
+    emissive: 0xfbbf24,
+    emissiveIntensity: 0,
+  });
+  const streetLampHaloMat = new THREE.MeshBasicMaterial({
+    map: lampHaloTex,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    opacity: 0,
+  });
+  const lanternSilkMat = new THREE.MeshStandardMaterial({
+    color: 0xf43f5e,
+    roughness: 0.65,
+    metalness: 0.08,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0,
+  });
+  const fountainWaterMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    roughness: 0.32,
+    metalness: 0.12,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 0,
+  });
+  const tokenHeadlightMat = markSharedMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
       roughness: 0.45,
-      metalness: 0.1,
-      emissive: 0xfbbf24,
-      emissiveIntensity: 0,
-    }),
-    hotelWindowMat: new THREE.MeshStandardMaterial({
-      color: 0xe0f2fe,
-      roughness: 0.35,
       metalness: 0.15,
       emissive: 0xfde047,
       emissiveIntensity: 0,
-    }),
-    hotelBeaconMat: new THREE.MeshStandardMaterial({
-      color: 0xfacc15,
-      roughness: 0.35,
-      metalness: 0.45,
-      emissive: 0xfef08a,
-      emissiveIntensity: 0,
-    }),
-    skylineTowerMat: new THREE.MeshStandardMaterial({
-      color: 0x29b6f6,
-      roughness: 0.5,
-      metalness: 0.15,
-      emissive: 0x5eead4,
-      emissiveIntensity: 0,
-    }),
-    cityBuildingWinMat: new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      roughness: 0.5,
-      metalness: 0.1,
-      emissive: 0xfde047,
-      emissiveIntensity: 0,
-    }),
-    streetLampBulbMat: new THREE.MeshStandardMaterial({
-      color: 0xfef9c3,
-      roughness: 0.4,
-      metalness: 0.05,
-      emissive: 0xfbbf24,
-      emissiveIntensity: 0,
-    }),
-    streetLampHaloMat: new THREE.MeshBasicMaterial({
-      map: lampHaloTex,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      opacity: 0,
-    }),
-    lanternSilkMat: new THREE.MeshStandardMaterial({
-      color: 0xf43f5e,
-      roughness: 0.65,
-      metalness: 0.08,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 0,
-    }),
-    fountainWaterMat: new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      roughness: 0.32,
-      metalness: 0.12,
-      emissive: 0x0ea5e9,
-      emissiveIntensity: 0,
-    }),
-    balloonGlowMat: new THREE.MeshStandardMaterial({
-      color: 0xf472b6,
-      roughness: 0.68,
-      metalness: 0.1,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 0,
-    }),
-    tokenHeadlightMat: markSharedMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xfef08a,
-        roughness: 0.45,
-        metalness: 0.15,
-        emissive: 0xfde047,
-        emissiveIntensity: 0,
-      })
-    ),
-    oceanMat: new THREE.MeshStandardMaterial({
-      color: 0xdcf0ff,
-      roughness: 0.85,
-      metalness: 0.02,
-    }),
-    islandMat: new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: tabletopTex,
-      roughness: 0.7,
-      metalness: 0.1,
-      emissive: 0x000000,
-      emissiveIntensity: 0,
-    }),
-    lawnMat: new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: pitchTex,
-      roughness: 0.78,
-      metalness: 0.04,
-      envMapIntensity: 0.08,
-      emissive: 0x62c42c,
-      emissiveIntensity: 0.06,
-    }),
-    starMat: new THREE.PointsMaterial({
-      color: 0xfef9c3,
-      size: 0.68,
-      sizeAttenuation: true,
-      transparent: true,
-      opacity: 0,
-      fog: false,
-    }),
+    })
+  );
+  const lawnMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: pitchTex,
+    roughness: 0.78,
+    metalness: 0.04,
+    envMapIntensity: 0.08,
+    emissive: 0x62c42c,
+    emissiveIntensity: 0.06,
+  });
+  const starMat = new THREE.PointsMaterial({
+    color: 0xfef9c3,
+    size: 0.68,
+    sizeAttenuation: true,
+    transparent: true,
+    opacity: 0,
+    fog: false,
+  });
+
+  let paletteDisposed = false;
+
+  return {
+    houseWindowMat,
+    hotelWindowMat,
+    hotelBeaconMat,
+    streetLampBulbMat,
+    streetLampHaloMat,
+    lanternSilkMat,
+    fountainWaterMat,
+    tokenHeadlightMat,
+    lawnMat,
+    starMat,
     skyDomeUniforms: {
       uNightFactor: { value: 0 },
       uLinearOutput: { value: 0 },
@@ -260,6 +233,22 @@ export function createNightLightingPalette(maxAnisotropy = 4): NightLightingPale
       uDayPinkWarm: { value: new THREE.Color('#FFB5A7') },
       uNightTop: { value: new THREE.Color('#0B1638') },
       uNightBottom: { value: new THREE.Color('#232F6E') },
+    },
+    dispose: () => {
+      if (paletteDisposed) return;
+      paletteDisposed = true;
+      lampHaloTex.dispose();
+      pitchTex.dispose();
+      houseWindowMat.dispose();
+      hotelWindowMat.dispose();
+      hotelBeaconMat.dispose();
+      streetLampBulbMat.dispose();
+      streetLampHaloMat.dispose();
+      lanternSilkMat.dispose();
+      fountainWaterMat.dispose();
+      tokenHeadlightMat.dispose();
+      lawnMat.dispose();
+      starMat.dispose();
     },
   };
 }
