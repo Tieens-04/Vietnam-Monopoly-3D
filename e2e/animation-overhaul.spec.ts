@@ -18,11 +18,15 @@ test.describe('Phase 2 — 3D Animation Overhaul Verification Suite', () => {
     await expect(page.locator('body')).toHaveAttribute('data-state', 'playing');
     await expect(page.locator('body')).toHaveAttribute('data-cinematic', 'on');
 
-    // Wait for all 4 Blender rigged pawn GLBs to upgrade asynchronously
+    // Wait for all 4 rigged pawn GLBs + 4 sculpted corner landmark GLBs to upgrade asynchronously
     await expect
       .poll(() => loadedGlbs.size, { timeout: 10_000 })
-      .toBeGreaterThanOrEqual(4);
+      .toBeGreaterThanOrEqual(8);
     expect(Array.from(loadedGlbs).sort()).toEqual([
+      'corner_island_mascot.glb',
+      'corner_stadium_trophy.glb',
+      'corner_start_crest.glb',
+      'corner_world_jet.glb',
       'pawn_car.glb',
       'pawn_crown.glb',
       'pawn_jet.glb',
@@ -332,6 +336,50 @@ test.describe('Phase 2 — 3D Animation Overhaul Verification Suite', () => {
     const buyModal = page.getByTestId('buy-decision-modal');
     await expect(buyModal).toBeVisible({ timeout: 12_000 });
     await expect(buyModal).toContainText('Đà Lạt');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('AT-CAM-LOW-PERSIST: manual OrbitControls rotation persists across turn changes in Low graphics mode until explicit Góc Chuẩn 3D reset', async ({
+    page,
+  }) => {
+    const errors = attachZeroErrorGuard(page);
+
+    await page.goto('/?autostart=1&players=4&hotseat=1&dice=2-1&quality=low');
+    await expect(page.locator('body')).toHaveAttribute('data-state', 'playing');
+    await expect(page.locator('body')).toHaveAttribute('data-quality', 'low');
+
+    const boardCanvas = page.locator('canvas').first();
+    const box = await boardCanvas.boundingBox();
+    expect(box).not.toBeNull();
+
+    // Drag OrbitControls on the board -> camera director enters USER_MANUAL_OVERRIDE
+    const cx = box!.x + box!.width * 0.5;
+    const cy = box!.y + box!.height * 0.5;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx + 120, cy - 40, { steps: 6 });
+    await page.mouse.up();
+    await expect(boardCanvas).toHaveAttribute('data-camera-shot', 'USER_MANUAL_OVERRIDE');
+
+    // Roll dice & reach buy modal -> stays in USER_MANUAL_OVERRIDE
+    await page.getByTestId('bt-roll-dice-btn').click();
+    const buyModal = page.getByTestId('buy-decision-modal');
+    await expect(buyModal).toBeVisible({ timeout: 12_000 });
+    await expect(boardCanvas).toHaveAttribute('data-camera-shot', 'USER_MANUAL_OVERRIDE');
+
+    // Advance to Player 2's turn -> manual rotation MUST persist in Low graphics mode
+    await buyModal.getByRole('button', { name: 'Bỏ Qua' }).click();
+    await expect(page.getByTestId('bt-roll-dice-btn')).toBeVisible({ timeout: 10_000 });
+    await page.waitForTimeout(250);
+    await expect(boardCanvas).toHaveAttribute('data-camera-shot', 'USER_MANUAL_OVERRIDE');
+
+    // Explicit "Góc Chuẩn 3D" button resets back to OVERVIEW
+    await page.getByTestId('bt-btn-settings').click();
+    await page.getByRole('button', { name: /Góc Chuẩn 3D/i }).click();
+    await expect(boardCanvas).toHaveAttribute('data-camera-shot', 'OVERVIEW', {
+      timeout: 5_000,
+    });
 
     expect(errors).toEqual([]);
   });

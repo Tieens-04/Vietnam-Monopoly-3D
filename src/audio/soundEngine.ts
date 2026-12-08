@@ -824,6 +824,34 @@ export class SoundEngine {
     src.start(startTime);
   }
 
+  /** Short playful throw whoosh at launch before the impact SFX hits */
+  public playBoardTauntLaunchSfx(kind: BoardTauntKind): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const out = this.getOutputNode(ctx);
+
+    const startHz =
+      kind === 'slipper' ? 420 : kind === 'tomato' ? 500 : kind === 'confetti' ? 680 : 560;
+    const endHz =
+      kind === 'slipper' ? 1150 : kind === 'tomato' ? 980 : kind === 'confetti' ? 1480 : 1240;
+
+    this.scheduleNoiseBurst(ctx, now, 0.14, startHz, endHz, 1.8, 0.085);
+
+    const chirp = ctx.createOscillator();
+    const chirpGain = ctx.createGain();
+    chirp.type = 'sine';
+    chirp.frequency.setValueAtTime(kind === 'confetti' ? 360 : 280, now);
+    chirp.frequency.exponentialRampToValueAtTime(kind === 'confetti' ? 760 : 540, now + 0.11);
+    chirpGain.gain.setValueAtTime(0.055, now);
+    chirpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    chirp.connect(chirpGain);
+    chirpGain.connect(out);
+    chirp.start(now);
+    chirp.stop(now + 0.125);
+  }
+
   /** Playful synthesized SFX for 3D board taunt projectiles */
   public playBoardTauntSfx(kind: BoardTauntKind): void {
     const ctx = this.ensureContext();

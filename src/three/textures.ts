@@ -1642,10 +1642,53 @@ export function createBoulevardRoadTexture(maxAnisotropy: number): THREE.CanvasT
  * Creates 6 high-saturation Glossy Hot-Pink (#FF2975 -> #C2185B) 3D Clearcoat PBR dice face materials
  * with spherical recessed pip bump maps matching DICE_BOX_FACE_VALUES: [2, 5, 1, 6, 3, 4].
  */
+export interface DiceMaterialQualityOptions {
+  clearcoatEnabled: boolean;
+  envMapEnabled: boolean;
+}
+
+export function applyDiceMaterialQuality(
+  materials: THREE.MeshPhysicalMaterial[],
+  skinId: DiceSkinId,
+  options: DiceMaterialQualityOptions
+): void {
+  const skinMeta = getDiceSkinMeta(skinId);
+  const nextClearcoat = options.clearcoatEnabled ? skinMeta.clearcoat : 0;
+  const nextClearcoatRoughness = options.clearcoatEnabled
+    ? Math.max(skinMeta.clearcoatRoughness, 0.18)
+    : 0.45;
+  const nextRoughness = !options.envMapEnabled
+    ? Math.max(0.54, Math.min(0.76, skinMeta.roughness + 0.32))
+    : options.clearcoatEnabled
+      ? Math.max(skinMeta.roughness, 0.24)
+      : Math.max(0.4, Math.min(0.62, skinMeta.roughness + 0.18));
+  const nextMetalness = options.envMapEnabled
+    ? skinMeta.metalness
+    : Math.min(skinMeta.metalness, 0.22);
+  const nextSpecularIntensity = !options.envMapEnabled
+    ? 0.32
+    : options.clearcoatEnabled
+      ? 0.85
+      : 0.55;
+
+  for (const mat of materials) {
+    const clearcoatToggled = (mat.clearcoat > 0) !== (nextClearcoat > 0);
+    mat.clearcoat = nextClearcoat;
+    mat.clearcoatRoughness = nextClearcoatRoughness;
+    mat.roughness = nextRoughness;
+    mat.metalness = nextMetalness;
+    mat.specularIntensity = nextSpecularIntensity;
+    if (clearcoatToggled) {
+      mat.needsUpdate = true;
+    }
+  }
+}
+
 export function createDiceFaceMaterials(
   faceValues: [number, number, number, number, number, number],
   maxAnisotropy: number,
-  skinId: DiceSkinId = 'classic'
+  skinId: DiceSkinId = 'classic',
+  qualityOptions?: DiceMaterialQualityOptions
 ): THREE.MeshPhysicalMaterial[] {
   const skinMeta = getDiceSkinMeta(skinId);
   const pipCoords: Record<number, Array<[number, number]>> = {
@@ -1682,7 +1725,7 @@ export function createDiceFaceMaterials(
     ],
   };
 
-  return faceValues.map((val) => {
+  const mats = faceValues.map((val) => {
     const size = 384;
     const targetSize = 256;
     const scale = targetSize / size;
@@ -1950,6 +1993,11 @@ export function createDiceFaceMaterials(
         : {}),
     });
   });
+
+  if (qualityOptions) {
+    applyDiceMaterialQuality(mats, skinId, qualityOptions);
+  }
+  return mats;
 }
 
 export function createWoodGrainBumpMap(): THREE.CanvasTexture {

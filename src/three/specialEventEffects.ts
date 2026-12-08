@@ -138,7 +138,8 @@ export interface SpecialEventEffects {
     fromX: number,
     fromZ: number,
     toX: number,
-    toZ: number
+    toZ: number,
+    onImpact?: () => void
   ) => void;
   playTilePing: (tileIndex: number, colorHex: string, durationSec?: number) => void;
   cancelAll: () => void;
@@ -1036,10 +1037,11 @@ export function createSpecialEventEffects(
     fromX: number,
     fromZ: number,
     toX: number,
-    toZ: number
+    toZ: number,
+    onImpact?: () => void
   ): void => {
     if (disposed) return;
-    tauntPool.playTaunt(kind, fromX, fromZ, toX, toZ);
+    tauntPool.playTaunt(kind, fromX, fromZ, toX, toZ, onImpact);
   };
 
   const claimPingSlotIndex = (normTile: number): number => {

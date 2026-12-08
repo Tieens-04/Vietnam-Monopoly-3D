@@ -298,6 +298,89 @@ test('AT-UNIT-05c: manual OrbitControls override persists across dice/hop and re
   assert.equal(afterRollStart.shot, 'DICE_FRAMING');
 });
 
+test('AT-UNIT-05f: manual OrbitControls override persists across turn changes in Low, non-cinematic, and reducedMotion modes until reset', () => {
+  const { cameraPos, controlsTarget } = createOverviewStartState(1280, 800);
+  const rotatedPos = new THREE.Vector3(-18, 17, 15);
+  const rotatedTarget = new THREE.Vector3(0.5, 0, -0.5);
+
+  const baseParams = {
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    cinematicEnabled: true,
+    qualityTier: 'low' as const,
+    reducedMotion: false,
+    isPaused: false,
+    isDiceRolling: false,
+    activeHop: null,
+    activePlayerPos: { x: 8, y: 0.44, z: 8 },
+    getTileWorldPos,
+    cameraPos,
+    controlsTarget,
+  };
+
+  // 1. Low graphics tier with cinematicEnabled=true
+  const lowDir = createCameraDirector();
+  lowDir.update({ ...baseParams, visualAnimDt: 1 / 60 });
+  cameraPos.copy(rotatedPos);
+  controlsTarget.copy(rotatedTarget);
+  lowDir.onUserOrbitStart(cameraPos, controlsTarget);
+  lowDir.onUserOrbitEnd();
+  lowDir.onTurnChanged(2);
+  assert.equal(lowDir.isUserManualOverride(), true);
+  const lowAfterTurn = stepMany(lowDir, 30, 1 / 60, baseParams);
+  assert.equal(lowAfterTurn.shot, 'USER_MANUAL_OVERRIDE');
+  assert.equal(lowAfterTurn.isMoving, false);
+  assert.equal(cameraPos.distanceTo(rotatedPos), 0);
+  assert.equal(controlsTarget.distanceTo(rotatedTarget), 0);
+
+  // 2. High tier with cinematicEnabled=false
+  const staticDir = createCameraDirector();
+  const staticParams = { ...baseParams, qualityTier: 'high' as const, cinematicEnabled: false };
+  staticDir.update({ ...staticParams, visualAnimDt: 1 / 60 });
+  cameraPos.copy(rotatedPos);
+  controlsTarget.copy(rotatedTarget);
+  staticDir.onUserOrbitStart(cameraPos, controlsTarget);
+  staticDir.onUserOrbitEnd();
+  staticDir.onTurnChanged(2);
+  assert.equal(staticDir.isUserManualOverride(), true);
+  const staticAfterTurn = stepMany(staticDir, 20, 1 / 60, staticParams);
+  assert.equal(staticAfterTurn.shot, 'USER_MANUAL_OVERRIDE');
+  assert.equal(cameraPos.distanceTo(rotatedPos), 0);
+
+  // 3. High tier with reducedMotion=true
+  const rmDir = createCameraDirector();
+  const rmParams = { ...baseParams, qualityTier: 'high' as const, cinematicEnabled: true, reducedMotion: true };
+  rmDir.update({ ...rmParams, visualAnimDt: 1 / 60 });
+  cameraPos.copy(rotatedPos);
+  controlsTarget.copy(rotatedTarget);
+  rmDir.onUserOrbitStart(cameraPos, controlsTarget);
+  rmDir.onUserOrbitEnd();
+  rmDir.onTurnChanged(2);
+  assert.equal(rmDir.isUserManualOverride(), true);
+  const rmAfterTurn = stepMany(rmDir, 20, 1 / 60, rmParams);
+  assert.equal(rmAfterTurn.shot, 'USER_MANUAL_OVERRIDE');
+  assert.equal(cameraPos.distanceTo(rotatedPos), 0);
+
+  // 4. Switching from High -> Low while in manual override still preserves override on next turn
+  const swapDir = createCameraDirector();
+  swapDir.update({ ...baseParams, qualityTier: 'high', visualAnimDt: 1 / 60 });
+  cameraPos.copy(rotatedPos);
+  controlsTarget.copy(rotatedTarget);
+  swapDir.onUserOrbitStart(cameraPos, controlsTarget);
+  swapDir.onUserOrbitEnd();
+  swapDir.update({ ...baseParams, qualityTier: 'low', visualAnimDt: 1 / 60 });
+  swapDir.onTurnChanged(2);
+  assert.equal(swapDir.isUserManualOverride(), true);
+
+  // 5. Explicit requestResetOverview clears manual override and smoothly returns to OVERVIEW
+  lowDir.requestResetOverview(cameraPos, controlsTarget);
+  assert.equal(lowDir.isUserManualOverride(), false);
+  const resetRes = stepMany(lowDir, 150, 1 / 60, baseParams);
+  assert.equal(resetRes.shot, 'OVERVIEW');
+  const safePose = computeSafeBoardCameraPose(1280, 800);
+  assert.ok(cameraPos.distanceTo(new THREE.Vector3(safePose.posX, safePose.posY, safePose.posZ)) < 0.05);
+});
+
 test('AT-UNIT-05d: Low quality tier preserves 0 FPS idle and reducedMotion disables shakes & victory orbit', () => {
   const director = createCameraDirector();
   const { cameraPos, controlsTarget } = createOverviewStartState(1280, 800);

@@ -59,8 +59,10 @@ import {
   createTopCappedBoxGeometry,
   OwnershipBuildingSuiteRefs,
   ProtrudingPriceTabRefs,
+  upgradeCornerDioramaHeroFromGltf,
 } from '../three/models';
 import {
+  type CharacterRigController,
   computeHopKinematics,
   computeShortestYawDelta,
   computeTravelYaw,
@@ -87,6 +89,7 @@ import {
   SimulatedDiceTrajectory,
 } from '../three/physicsEngine';
 import {
+  applyDiceMaterialQuality,
   createDiceFaceMaterials,
   createLevelBadgeTexture,
   createOuterPriceTabTexture,
@@ -120,7 +123,7 @@ import {
   createBuildingAnimator,
   detectNewlyCompletedMonopolies,
 } from '../three/buildingAnimator';
-import { createGltfAssetPool, GltfAssetPool } from '../three/gltfAssetPool';
+import { getSharedGltfAssetPool, GltfAssetPool } from '../three/gltfAssetPool';
 import {
   resolveBuildingVisualStyle,
   type BuildingThemeId,
@@ -474,6 +477,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
 
     const qualityTierRef = useRef<GraphicsQualityTier>(graphicsQualityTier);
     qualityTierRef.current = graphicsQualityTier;
+    const currentProfileRef = useRef<GraphicsQualityProfile | null>(null);
 
     const isBoardOccludedRef = useRef<boolean>(isBoardOccluded);
     isBoardOccludedRef.current = isBoardOccluded;
@@ -490,6 +494,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
     const animationDirectorRef = useRef<AnimationDirector | null>(null);
     const animationEventBusRef = useRef<AnimationEventDispatcher | null>(null);
     const gltfAssetPoolRef = useRef<GltfAssetPool | null>(null);
+    const characterRigsRef = useRef<CharacterRigController | null>(null);
     const diceEffectsRef = useRef<DiceEffectsSystem | null>(null);
     const buildingAnimatorRef = useRef<BuildingAnimator | null>(null);
     const specialEventsRef = useRef<SpecialEventEffects | null>(null);
@@ -541,7 +546,11 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
     useEffect(() => {
       if (prevTurnCountRef.current !== turnCount) {
         prevTurnCountRef.current = turnCount;
-        cameraDirectorRef.current?.onTurnChanged(turnCount);
+        const allowDynamicRecovery =
+          cinematicCameraRef.current &&
+          qualityTierRef.current !== 'low' &&
+          !reducedMotionRef.current;
+        cameraDirectorRef.current?.onTurnChanged(turnCount, allowDynamicRecovery);
         wakeRenderRef.current?.();
       }
     }, [turnCount]);
@@ -584,10 +593,17 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       if (activeDiceSkinRef.current === safeSkin && dice[0].material) return;
       let mats = diceSkinCacheRef.current.get(safeSkin);
       if (!mats) {
+        const activeProfile =
+          currentProfileRef.current ??
+          resolveGraphicsProfile(qualityTierRef.current, false);
         mats = createDiceFaceMaterials(
           DICE_BOX_FACE_VALUES,
           diceMaxAnisoRef.current,
-          safeSkin
+          safeSkin,
+          {
+            clearcoatEnabled: activeProfile.usePhysicalClearcoat,
+            envMapEnabled: activeProfile.useEnvironmentMap,
+          }
         );
         diceSkinCacheRef.current.set(safeSkin, mats);
       }
@@ -707,7 +723,36 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         const toPos = resolveWorldXZ(targetPlayerId);
         if (!fromPos || !toPos || !specialEventsRef.current) return;
 
-        specialEventsRef.current.playBoardTaunt(kind, fromPos.x, fromPos.z, toPos.x, toPos.z);
+        const senderPlayer = playersRef.current.find((p) => p.id === fromPlayerId);
+        if (
+          fromPlayerId !== targetPlayerId &&
+          senderPlayer &&
+          !senderPlayer.bankrupt &&
+          activeHopAnimRef.current?.playerId !== fromPlayerId
+        ) {
+          characterRigsRef.current?.playReaction(fromPlayerId, 'anticipation');
+        }
+
+        specialEventsRef.current.playBoardTaunt(
+          kind,
+          fromPos.x,
+          fromPos.z,
+          toPos.x,
+          toPos.z,
+          () => {
+            const targetPlayer = playersRef.current.find((p) => p.id === targetPlayerId);
+            if (
+              targetPlayer &&
+              !targetPlayer.bankrupt &&
+              activeHopAnimRef.current?.playerId !== targetPlayerId
+            ) {
+              const reaction =
+                kind === 'confetti' || kind === 'cash_stack' ? 'cash_gain' : 'cash_pay';
+              characterRigsRef.current?.playReaction(targetPlayerId, reaction);
+            }
+            wakeRenderRef.current?.();
+          }
+        );
         wakeRenderRef.current?.();
       },
       playTilePing: (tileIndex: number, colorHex: string, label: string) => {
@@ -939,7 +984,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
 
       const animationDirector = createAnimationDirector();
       const animationEventBus = createAnimationEventDispatcher();
-      const gltfAssetPool = createGltfAssetPool();
+      const gltfAssetPool = getSharedGltfAssetPool();
       const cameraDirector = createCameraDirector();
       animationDirectorRef.current = animationDirector;
       animationEventBusRef.current = animationEventBus;
@@ -956,6 +1001,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         qualityTierRef.current,
         isSoftwareGl
       );
+      currentProfileRef.current = currentProfile;
 
       const width = container.clientWidth || window.innerWidth;
       const height = container.clientHeight || window.innerHeight;
@@ -1234,7 +1280,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       scene.add(sunLight);
 
       const rimLight = new THREE.DirectionalLight(0xdcf0ff, 0.44);
-      rimLight.position.set(-15, 14, -15);
+      rimLight.position.set(-22, 8, -4);
       scene.add(rimLight);
 
       // OrbitControls locked gently around clean isometric range (dynamic maxDistance for portrait screens)
@@ -1304,6 +1350,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           requestRender(true);
         },
       });
+      characterRigsRef.current = characterRigs;
       const diceEffects = createDiceEffectsSystem({
         scene,
         director: animationDirector,
@@ -1603,6 +1650,13 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           dioramaGroup.rotation.y = -tf.rotationY;
           tileGroup.add(dioramaGroup);
           cornerAnims.push(dioramaAnim);
+          void upgradeCornerDioramaHeroFromGltf(dioramaAnim, gltfAssetPool, {
+            isDisposed: () => webglContextLost,
+            onSwapped: () => {
+              shadowMapDirty = true;
+              wakeRenderRef.current?.();
+            },
+          });
         }
 
         const accentHex =
@@ -1732,13 +1786,21 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       // 2 Oversized Glossy Rounded Clearcoat 3D Dice sharing a cached 6-face PBR material array per skin
       diceMaxAnisoRef.current = maxAniso;
       const diceGeo = new RoundedBoxGeometry(DICE_SIZE, DICE_SIZE, DICE_SIZE, 5, 0.135);
-      const diceMats = createDiceFaceMaterials(DICE_BOX_FACE_VALUES, maxAniso, 'classic');
+      const diceMats = createDiceFaceMaterials(
+        DICE_BOX_FACE_VALUES,
+        maxAniso,
+        'classic',
+        {
+          clearcoatEnabled: currentProfile.usePhysicalClearcoat,
+          envMapEnabled: currentProfile.useEnvironmentMap,
+        }
+      );
       diceSkinCacheRef.current.set('classic', diceMats);
       activeDiceSkinRef.current = 'classic';
       const dieMesh1 = new THREE.Mesh(diceGeo, diceMats);
       const dieMesh2 = new THREE.Mesh(diceGeo, diceMats);
-      dieMesh1.castShadow = true;
-      dieMesh2.castShadow = true;
+      dieMesh1.castShadow = currentProfile.shadowsEnabled;
+      dieMesh2.castShadow = currentProfile.shadowsEnabled;
       dieMesh1.position.set(1.48, DICE_REST_Y, 2.68);
       dieMesh2.position.set(2.68, DICE_REST_Y, 1.48);
       scene.add(dieMesh1);
@@ -2205,6 +2267,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         if (disposed) return;
         const nextProfile = resolveGraphicsProfile(nextTier, isSoftwareGl);
         currentProfile = nextProfile;
+        currentProfileRef.current = nextProfile;
         renderer.domElement.dataset.qualityTier = nextProfile.tier;
 
         const w = viewportWidth || container.clientWidth || window.innerWidth;
@@ -2246,6 +2309,16 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           });
         }
         treasury.setQualityProfile(nextProfile);
+        for (const [skinId, mats] of diceSkinCacheRef.current.entries()) {
+          applyDiceMaterialQuality(mats, skinId, {
+            clearcoatEnabled: nextProfile.usePhysicalClearcoat,
+            envMapEnabled: nextProfile.useEnvironmentMap,
+          });
+        }
+        if (diceMeshesRef.current) {
+          diceMeshesRef.current[0].castShadow = nextProfile.shadowsEnabled;
+          diceMeshesRef.current[1].castShadow = nextProfile.shadowsEnabled;
+        }
 
         if (nextProfile.usePostProcessing) {
           const createdNow = ensurePostProcessing(
@@ -3658,10 +3731,12 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         wakeRenderRef.current = null;
         clearHoverOnOccludeRef.current = null;
         applyQualityTierRef.current = null;
+        currentProfileRef.current = null;
         syncPingLabelsProjectionRef.current = null;
         clearAllTilePingOverlays();
         unsubscribeReducedMotion();
         unsubAnimationCue();
+        characterRigsRef.current = null;
         diceEffectsRef.current = null;
         buildingAnimatorRef.current = null;
         specialEventsRef.current = null;

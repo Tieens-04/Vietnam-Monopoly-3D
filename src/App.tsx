@@ -428,9 +428,14 @@ export default function App() {
   const handleAvatarTauntFlightComplete = useCallback((flightId: number) => {
     setAvatarTauntFlights((prev) => prev.filter((f) => f.id !== flightId));
   }, []);
+  const handleAvatarTauntFlightImpact = useCallback((flight: AvatarTauntFlight) => {
+    soundEngine.playBoardTauntSfx(flight.kind);
+  }, []);
   const [botBubbles, setBotBubbles] = useState<Record<number, BotChatBubbleState>>({});
   const [offlinePlayerEmotes, setOfflinePlayerEmotes] = useState<Record<number, string>>({});
   const [onlinePlayerEmotes, setOnlinePlayerEmotes] = useState<Record<number, string>>({});
+  const [offlinePlayerEmoteSeqs, setOfflinePlayerEmoteSeqs] = useState<Record<number, number>>({});
+  const [onlinePlayerEmoteSeqs, setOnlinePlayerEmoteSeqs] = useState<Record<number, number>>({});
   const [chatDrawerOpen, setChatDrawerOpen] = useState<boolean>(false);
   const [voicePopoverOpen, setVoicePopoverOpen] = useState<boolean>(false);
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
@@ -601,6 +606,10 @@ export default function App() {
         });
       }
       setOnlinePlayerEmotes((prev) => ({ ...prev, [event.playerId]: event.emoteText }));
+      setOnlinePlayerEmoteSeqs((prev) => ({
+        ...prev,
+        [event.playerId]: (prev[event.playerId] ?? 0) + 1,
+      }));
       if (onlineEmoteTimersRef.current[event.playerId]) {
         window.clearTimeout(onlineEmoteTimersRef.current[event.playerId]);
       }
@@ -652,17 +661,21 @@ export default function App() {
         viewScreenStateRef.current !== 'title' &&
         viewScreenStateRef.current !== 'gameover'
       ) {
-        triggerAvatarTauntFlight(
-          event.tauntKind,
-          event.fromPlayerId,
-          event.targetPlayerId
-        );
+        if (viewScreenStateRef.current === 'playing') {
+          triggerAvatarTauntFlight(
+            event.tauntKind,
+            event.fromPlayerId,
+            event.targetPlayerId
+          );
+          soundEngine.playBoardTauntLaunchSfx(event.tauntKind);
+        } else {
+          soundEngine.playBoardTauntSfx(event.tauntKind);
+        }
         canvasRef.current?.playBoardTaunt(
           event.tauntKind,
           event.fromPlayerId,
           event.targetPlayerId
         );
-        soundEngine.playBoardTauntSfx(event.tauntKind);
       }
       return;
     }
@@ -1090,6 +1103,12 @@ export default function App() {
           : 'playing'
     : screenState;
 
+  useEffect(() => {
+    if (viewScreenState !== 'playing') {
+      setAvatarTauntFlights((prev) => (prev.length > 0 ? [] : prev));
+    }
+  }, [viewScreenState]);
+
   const viewCurrentPlayer = viewPlayers[viewActivePlayerIndex] || viewPlayers[0];
   activeViewPlayerIdRef.current = viewCurrentPlayer?.id ?? null;
   viewPlayersForVisualRef.current = viewPlayers;
@@ -1169,6 +1188,8 @@ export default function App() {
       setCopiedInviteToast(false);
       setBotBubbles({});
       setOnlinePlayerEmotes({});
+      setOnlinePlayerEmoteSeqs({});
+      setAvatarTauntFlights([]);
       setSelectedDiceChoice('NORMAL');
       selectedDiceChoiceRef.current = 'NORMAL';
       if (document.activeElement instanceof HTMLElement) {
@@ -1201,6 +1222,8 @@ export default function App() {
       setCopiedInviteToast(false);
       setBotBubbles({});
       setOnlinePlayerEmotes({});
+      setOnlinePlayerEmoteSeqs({});
+      setAvatarTauntFlights([]);
       setSelectedDiceChoice('NORMAL');
       selectedDiceChoiceRef.current = 'NORMAL';
       canvasRef.current?.cancelPendingAnimations();
@@ -1832,6 +1855,8 @@ export default function App() {
       }
       setBotBubbles({});
       setOfflinePlayerEmotes({});
+      setOfflinePlayerEmoteSeqs({});
+      setAvatarTauntFlights([]);
       setCopiedInviteToast(false);
       setLandingCueText(null);
       setOpenActionMenu('none');
@@ -5073,6 +5098,10 @@ export default function App() {
         });
       }
       setOfflinePlayerEmotes((prev) => ({ ...prev, [humanActor.id]: emoteText }));
+      setOfflinePlayerEmoteSeqs((prev) => ({
+        ...prev,
+        [humanActor.id]: (prev[humanActor.id] ?? 0) + 1,
+      }));
       if (offlineEmoteTimersRef.current[humanActor.id]) {
         window.clearTimeout(offlineEmoteTimersRef.current[humanActor.id]);
       }
@@ -5410,7 +5439,7 @@ export default function App() {
       if (!disable3dTauntsRef.current) {
         triggerAvatarTauntFlight(kind, actor.id, targetPlayerId);
         canvasRef.current?.playBoardTaunt(kind, actor.id, targetPlayerId);
-        soundEngine.playBoardTauntSfx(kind);
+        soundEngine.playBoardTauntLaunchSfx(kind);
       }
     },
     [online.sendBoardTaunt, offlineTauntCooldownUntil, triggerAvatarTauntFlight]
@@ -5480,6 +5509,7 @@ export default function App() {
       }
       setOpenTauntTargetPlayerId(targetPlayerId);
       if (targetPlayerId !== null) {
+        setSelectedTileIndex(null);
         setOpenActionMenu('none');
         setChatDrawerOpen(false);
         setVoicePopoverOpen(false);
@@ -5848,6 +5878,9 @@ export default function App() {
                 : offlineTauntActorId
             }
             playerEmotes={isOnlineMatch ? onlinePlayerEmotes : offlinePlayerEmotes}
+            playerEmoteSeqs={
+              isOnlineMatch ? onlinePlayerEmoteSeqs : offlinePlayerEmoteSeqs
+            }
             speakingPlayerIds={isOnlineMatch ? speakingPlayerIds : undefined}
             playerChatBubbles={isOnlineMatch ? playerChatBubbles : undefined}
             onDismissBubble={dismissBotBubble}
@@ -5869,6 +5902,7 @@ export default function App() {
           {viewScreenState === 'playing' && (
             <AvatarTauntOverlay
               flights={avatarTauntFlights}
+              onFlightImpact={handleAvatarTauntFlightImpact}
               onFlightComplete={handleAvatarTauntFlightComplete}
             />
           )}

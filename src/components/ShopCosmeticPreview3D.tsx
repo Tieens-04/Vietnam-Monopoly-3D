@@ -2,8 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { RotateCcw, Sparkles, Dices } from 'lucide-react';
 import { CHARACTER_PERSONAS, type AvatarArchetypeId } from '../game/avatarLogic';
 import {
@@ -23,7 +21,12 @@ import type { RegionalArchitectureStyle } from '../game/visualTheme';
 import {
   applyOwnerColorTintToRig,
   computeHopKinematics,
+  disposeClonedRigMaterials,
 } from '../three/characterRigController';
+import {
+  CHARACTER_CONTRACT_LIMITS,
+  getSharedGltfAssetPool,
+} from '../three/gltfAssetPool';
 import {
   createOwnershipBuildingSuite,
   createPlayerTokenMesh,
@@ -52,32 +55,6 @@ export interface ShopCosmeticPreview3DProps {
   onResetPreview?: () => void;
   archetype: AvatarArchetypeId;
   onArchetypeChange: (arch: AvatarArchetypeId) => void;
-}
-
-interface CachedPawnGltfTemplate {
-  scene: THREE.Group;
-  animations: THREE.AnimationClip[];
-}
-
-const pawnGltfTemplateCache = new Map<string, Promise<CachedPawnGltfTemplate | null>>();
-
-function loadShopPawnGltfTemplate(url: string): Promise<CachedPawnGltfTemplate | null> {
-  const existing = pawnGltfTemplateCache.get(url);
-  if (existing) return existing;
-
-  const loader = new GLTFLoader();
-  const promise = new Promise<CachedPawnGltfTemplate | null>((resolve) => {
-    loader.load(
-      url,
-      (gltf) => {
-        resolve({ scene: gltf.scene, animations: gltf.animations ?? [] });
-      },
-      undefined,
-      () => resolve(null)
-    );
-  });
-  pawnGltfTemplateCache.set(url, promise);
-  return promise;
 }
 
 const PREVIEW_OWNER_SWATCHES: readonly string[] = [
@@ -213,6 +190,9 @@ function disposeThreeSubtree(root: THREE.Object3D): void {
       const std = m as THREE.MeshStandardMaterial;
       if (std.map && !std.map.userData?.sharedStatic) std.map.dispose();
       if (std.bumpMap && !std.bumpMap.userData?.sharedStatic) std.bumpMap.dispose();
+      if (std.normalMap && !std.normalMap.userData?.sharedStatic) std.normalMap.dispose();
+      if (std.roughnessMap && !std.roughnessMap.userData?.sharedStatic) std.roughnessMap.dispose();
+      if (std.emissiveMap && !std.emissiveMap.userData?.sharedStatic) std.emissiveMap.dispose();
       m.dispose();
     };
     if (Array.isArray(mesh.material)) {
@@ -671,24 +651,25 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
       let glbRig: THREE.Object3D | null = null;
       let mixer: THREE.AnimationMixer | null = null;
 
-      void loadShopPawnGltfTemplate(`/assets/models/pawn_${archetype}.glb`).then((tpl) => {
-        if (cancelled || !tpl) return;
-        const cloned = SkeletonUtils.clone(tpl.scene);
-        applyOwnerColorTintToRig(cloned, previewColor, finishId);
-        cloned.scale.setScalar(1.05);
-        pawnSlot.remove(fallbackPawn);
-        disposeThreeSubtree(fallbackPawn);
-        pawnSlot.add(cloned);
-        glbRig = cloned;
+      void getSharedGltfAssetPool()
+        .acquireClone(`/assets/models/pawn_${archetype}.glb`, CHARACTER_CONTRACT_LIMITS)
+        .then((cloned) => {
+          if (cancelled || !cloned) return;
+          applyOwnerColorTintToRig(cloned.scene, previewColor, finishId);
+          cloned.scene.scale.setScalar(1.05);
+          pawnSlot.remove(fallbackPawn);
+          disposeThreeSubtree(fallbackPawn);
+          pawnSlot.add(cloned.scene);
+          glbRig = cloned.scene;
 
-        const idleClip =
-          tpl.animations.find((c) => c.name === 'victory_dance') ??
-          tpl.animations.find((c) => c.name === 'idle_loop');
-        if (idleClip) {
-          mixer = new THREE.AnimationMixer(cloned);
-          mixer.clipAction(idleClip).play();
-        }
-      });
+          const idleClip =
+            cloned.animations.find((c) => c.name === 'victory_dance') ??
+            cloned.animations.find((c) => c.name === 'idle_loop');
+          if (idleClip) {
+            mixer = new THREE.AnimationMixer(cloned.scene);
+            mixer.clipAction(idleClip).play();
+          }
+        });
 
       const pedestal = createTokenFinishPedestalGroup(previewColor, finishId);
       pedestal.group.scale.setScalar(1.12);
@@ -851,7 +832,11 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
           mixer.stopAllAction();
           mixer.uncacheRoot(glbRig);
         }
-        disposeThreeSubtree(pawnSlot);
+        if (glbRig) {
+          disposeClonedRigMaterials(glbRig);
+        } else {
+          disposeThreeSubtree(pawnSlot);
+        }
         pedestal.dispose();
         disposePalette();
       });
