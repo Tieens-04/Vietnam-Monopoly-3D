@@ -485,7 +485,7 @@ export class MongoAccountStore implements AccountStore {
 
     this.initPromise = (async () => {
       const client = new MongoClient(this.uri, {
-        serverSelectionTimeoutMS: 8000,
+        serverSelectionTimeoutMS: 12000,
       });
       try {
         await client.connect();
