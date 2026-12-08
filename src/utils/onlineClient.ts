@@ -111,6 +111,9 @@ export function useOnlineMultiplayer(
   const [yourParticipantId, setYourParticipantId] = useState<string | null>(null);
   const [yourSeatIndex, setYourSeatIndex] = useState<number | null>(null);
   const [yourPlayerId, setYourPlayerId] = useState<number | null>(null);
+  const [sessionToken, setSessionToken] = useState<string | null>(
+    () => readStoredSession()?.sessionToken ?? null
+  );
   const [chatMessages, setChatMessages] = useState<RoomChatMessage[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [errorSeq, setErrorSeq] = useState<number>(0);
@@ -183,6 +186,7 @@ export function useOnlineMultiplayer(
     setYourParticipantId(null);
     setYourSeatIndex(null);
     setYourPlayerId(null);
+    setSessionToken(null);
     setChatMessages([]);
     setTauntCooldownUntil(0);
     setPingCooldownUntil(0);
@@ -264,6 +268,7 @@ export function useOnlineMultiplayer(
           sessionToken: msg.sessionToken,
         };
         sessionRef.current = stored;
+        setSessionToken(msg.sessionToken);
         writeStoredSession(stored);
         syncRoomQueryParam(msg.roomCode);
         lastEventSeqRef.current = 0;
@@ -682,11 +687,31 @@ export function useOnlineMultiplayer(
   }, [sendMessage]);
 
   const syncAccountSession = useCallback(
-    (authToken: string | null): boolean => {
-      return sendMessage({ type: 'SYNC_ACCOUNT_SESSION', authToken });
+    (authToken?: string | null): boolean => {
+      return sendMessage(
+        authToken !== undefined
+          ? { type: 'SYNC_ACCOUNT_SESSION', authToken }
+          : { type: 'SYNC_ACCOUNT_SESSION' }
+      );
     },
     [sendMessage]
   );
+
+  const refreshSocketForCookieSync = useCallback((): void => {
+    if (typeof window === 'undefined') return;
+    const current = wsRef.current;
+    if (!current) return;
+    intentionalCloseRef.current = true;
+    wsRef.current = null;
+    isSyncedRef.current = false;
+    setIsSynced(false);
+    try {
+      current.close();
+    } catch {
+      // ignore close errors
+    }
+    openSocket(Boolean(sessionRef.current));
+  }, [openSocket]);
 
   const sendChatMessage = useCallback(
     (channel: ChatChannel, text: string): boolean => {
@@ -728,6 +753,7 @@ export function useOnlineMultiplayer(
     yourParticipantId,
     yourSeatIndex,
     yourPlayerId,
+    sessionToken,
     chatMessages,
     errorMessage,
     errorSeq,
@@ -761,6 +787,7 @@ export function useOnlineMultiplayer(
     sendTilePing,
     resetSeriesScore,
     syncAccountSession,
+    refreshSocketForCookieSync,
     sendChatMessage,
     sendRtcSignal,
     updateVoiceState,

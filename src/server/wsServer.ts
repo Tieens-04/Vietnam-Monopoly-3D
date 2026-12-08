@@ -4,18 +4,31 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { ClientToServerMessage, ServerToClientMessage } from '../game/onlineTypes';
 import type { BotQuipPayload } from '../game/types';
 import type { AccountStore } from './accountStore';
-import type { AuthTokenClaims } from './authService';
+import { extractAuthTokenFromRequest, type AuthTokenClaims } from './authService';
 import { OnlineRoomManager } from './roomManager';
+import {
+  createFixedWindowIpLimiter,
+  extractClientIp,
+  isAllowedWebSocketOrigin,
+} from './wsSecurity';
 
 const MAX_WS_PAYLOAD_BYTES = 32 * 1024;
-const DEFAULT_MAX_WS_CLIENTS = 256;
+const DEFAULT_MAX_WS_CLIENTS = 512;
+const DEFAULT_MAX_WS_CLIENTS_PER_IP = 12;
 const DEFAULT_RATE_LIMIT_MAX_MESSAGES = 40;
 const DEFAULT_RTC_RATE_LIMIT_MAX_MESSAGES = 120;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 5000;
+const DEFAULT_CREATE_ROOM_RATE_LIMIT_MAX = 6;
+const DEFAULT_CREATE_ROOM_RATE_LIMIT_WINDOW_MS = 60_000;
 
 interface TrackedSocket extends WebSocket {
   isAlive?: boolean;
   clientId?: string;
+}
+
+interface UpgradeClientMeta {
+  ip: string;
+  cookieAuthToken: string | null;
 }
 
 export interface MultiplayerWsServerHandle {
@@ -36,6 +49,11 @@ export function attachMultiplayerWebSocketServer(
     generateBotQuip?: (payload: BotQuipPayload) => Promise<string | null>;
     timingScale?: number;
     maxClients?: number;
+    maxClientsPerIp?: number;
+    allowedOrigins?: string[];
+    trustProxy?: boolean;
+    createRoomRateLimitMax?: number;
+    createRoomRateLimitWindowMs?: number;
     rateLimitMaxMessages?: number;
     rtcRateLimitMaxMessages?: number;
     rateLimitWindowMs?: number;
@@ -44,11 +62,23 @@ export function attachMultiplayerWebSocketServer(
   } = {}
 ): MultiplayerWsServerHandle {
   const clients = new Map<string, TrackedSocket>();
+  const connectionsByIp = new Map<string, number>();
+  const upgradeMetaByReq = new WeakMap<http.IncomingMessage, UpgradeClientMeta>();
   const maxClients = options.maxClients ?? DEFAULT_MAX_WS_CLIENTS;
+  const maxClientsPerIp = options.maxClientsPerIp ?? DEFAULT_MAX_WS_CLIENTS_PER_IP;
+  const trustProxy =
+    options.trustProxy ??
+    (process.env.NODE_ENV === 'production' ||
+      process.env.TRUST_PROXY === '1' ||
+      process.env.TRUST_PROXY === 'true');
   const rateLimitMaxMessages = options.rateLimitMaxMessages ?? DEFAULT_RATE_LIMIT_MAX_MESSAGES;
   const rtcRateLimitMaxMessages =
     options.rtcRateLimitMaxMessages ?? DEFAULT_RTC_RATE_LIMIT_MAX_MESSAGES;
   const rateLimitWindowMs = options.rateLimitWindowMs ?? DEFAULT_RATE_LIMIT_WINDOW_MS;
+  const checkCreateRoomLimit = createFixedWindowIpLimiter(
+    options.createRoomRateLimitMax ?? DEFAULT_CREATE_ROOM_RATE_LIMIT_MAX,
+    options.createRoomRateLimitWindowMs ?? DEFAULT_CREATE_ROOM_RATE_LIMIT_WINDOW_MS
+  );
 
   const roomManager = new OnlineRoomManager(
     (clientId, msg: ServerToClientMessage) => {
@@ -82,6 +112,24 @@ export function attachMultiplayerWebSocketServer(
       return;
     }
 
+    if (!isAllowedWebSocketOrigin(req, { allowedOrigins: options.allowedOrigins })) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const clientIp = extractClientIp(req, trustProxy);
+    if ((connectionsByIp.get(clientIp) ?? 0) >= maxClientsPerIp) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    upgradeMetaByReq.set(req, {
+      ip: clientIp,
+      cookieAuthToken: extractAuthTokenFromRequest(req),
+    });
+
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit('connection', ws, req);
     });
@@ -89,7 +137,7 @@ export function attachMultiplayerWebSocketServer(
 
   httpServer.on('upgrade', onUpgrade);
 
-  wss.on('connection', (rawWs: WebSocket) => {
+  wss.on('connection', (rawWs: WebSocket, req?: http.IncomingMessage) => {
     const ws = rawWs as TrackedSocket;
     if (clients.size >= maxClients) {
       sendSafe(ws, {
@@ -101,10 +149,18 @@ export function attachMultiplayerWebSocketServer(
       return;
     }
 
+    const meta = (req ? upgradeMetaByReq.get(req) : undefined) ?? {
+      ip: req ? extractClientIp(req, trustProxy) : 'unknown',
+      cookieAuthToken: req ? extractAuthTokenFromRequest(req) : null,
+    };
+    const clientIp = meta.ip;
+    connectionsByIp.set(clientIp, (connectionsByIp.get(clientIp) ?? 0) + 1);
+
     const clientId = crypto.randomUUID();
     ws.clientId = clientId;
     ws.isAlive = true;
     clients.set(clientId, ws);
+    roomManager.registerClientConnection(clientId, meta);
 
     const msgTimestamps: number[] = [];
     const rtcMsgTimestamps: number[] = [];
@@ -114,6 +170,13 @@ export function attachMultiplayerWebSocketServer(
       if (cleanedUp) return;
       cleanedUp = true;
       clients.delete(clientId);
+      const curCount = connectionsByIp.get(clientIp) ?? 0;
+      if (curCount <= 1) {
+        connectionsByIp.delete(clientIp);
+      } else {
+        connectionsByIp.set(clientIp, curCount - 1);
+      }
+      roomManager.unregisterClientConnection(clientId);
       roomManager.handleDisconnect(clientId);
     };
 
@@ -179,8 +242,18 @@ export function attachMultiplayerWebSocketServer(
         return;
       }
 
+      const envelope = parsed as ClientToServerMessage;
+      if (envelope.type === 'CREATE_ROOM' && !checkCreateRoomLimit(clientIp, now)) {
+        sendSafe(ws, {
+          type: 'ERROR',
+          code: 'RATE_LIMITED',
+          message: 'Bạn tạo phòng quá nhanh. Vui lòng thử lại sau ít phút.',
+        });
+        return;
+      }
+
       try {
-        roomManager.handleClientMessage(clientId, parsed as ClientToServerMessage);
+        roomManager.handleClientMessage(clientId, envelope);
       } catch {
         sendSafe(ws, {
           type: 'ERROR',

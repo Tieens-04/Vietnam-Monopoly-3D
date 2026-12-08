@@ -352,6 +352,7 @@ export interface OnlineRoomManagerOptions {
 export class OnlineRoomManager {
   private readonly rooms = new Map<string, RoomRecord>();
   private readonly clientSessions = new Map<string, { roomCode: string; sessionToken: string }>();
+  private readonly clientConnections = new Map<string, { ip: string; cookieAuthToken: string | null }>();
   private readonly lastEmoteAtByClient = new Map<string, number>();
   private readonly lastChatAtByClient = new Map<string, number>();
   private readonly lastTauntAtByClient = new Map<string, number>();
@@ -995,11 +996,36 @@ export class OnlineRoomManager {
     );
   }
 
+  public registerClientConnection(
+    clientId: string,
+    info: { ip: string; cookieAuthToken: string | null }
+  ): void {
+    this.clientConnections.set(clientId, {
+      ip: info.ip,
+      cookieAuthToken: info.cookieAuthToken,
+    });
+  }
+
+  public unregisterClientConnection(clientId: string): void {
+    this.clientConnections.delete(clientId);
+  }
+
+  public hasValidParticipantSession(roomCode: string, sessionToken: string): boolean {
+    if (!roomCode || !sessionToken) return false;
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room) return false;
+    return this.findParticipantBySession(room, sessionToken, true) !== null;
+  }
+
+  private getClientCookieAuthToken(clientId: string): string | null {
+    return this.clientConnections.get(clientId)?.cookieAuthToken ?? null;
+  }
+
   private applyParticipantAuthToken(
     room: RoomRecord,
     participantId: string,
     authToken: string | null | undefined
-  ): { accountId: string; seq: number } | null {
+  ): { accountId: string; tokenVersion: number; seq: number } | null {
     const target = this.findRoomParticipantRecord(room, participantId);
     if (!target) return null;
 
@@ -1030,24 +1056,28 @@ export class OnlineRoomManager {
     if (!this.accountStore) {
       return null;
     }
-    return { accountId: claims.accountId, seq };
+    return { accountId: claims.accountId, tokenVersion: claims.tokenVersion ?? 0, seq };
   }
 
   private async hydrateParticipantAccount(
     room: RoomRecord,
     participantId: string,
     accountId: string,
-    seq: number
+    seq: number,
+    expectedTokenVersion = 0
   ): Promise<void> {
     if (!this.accountStore) return;
     try {
-      const profile = await this.accountStore.findById(accountId);
+      const [profile, currentTokenVersion] = await Promise.all([
+        this.accountStore.findById(accountId),
+        this.accountStore.getTokenVersion(accountId),
+      ]);
       if (this.disposed || this.rooms.get(room.roomCode) !== room) return;
       const target = this.findRoomParticipantRecord(room, participantId);
       if (!target || target.authSyncSeq !== seq || target.accountId !== accountId) {
         return;
       }
-      if (!profile) {
+      if (!profile || currentTokenVersion === null || currentTokenVersion !== expectedTokenVersion) {
         target.accountId = null;
         target.accountUsername = null;
         if (room.status !== 'playing') {
@@ -1182,7 +1212,9 @@ export class OnlineRoomManager {
 
       this.rooms.set(roomCode, room);
       this.clientSessions.set(clientId, { roomCode, sessionToken });
-      const pendingHydrate = this.applyParticipantAuthToken(room, participantId, msg.authToken);
+      const effectiveAuth =
+        msg.authToken !== undefined ? msg.authToken : this.getClientCookieAuthToken(clientId);
+      const pendingHydrate = this.applyParticipantAuthToken(room, participantId, effectiveAuth);
 
       this.sendMessage(clientId, {
         type: 'ROOM_JOINED',
@@ -1198,7 +1230,8 @@ export class OnlineRoomManager {
           room,
           participantId,
           pendingHydrate.accountId,
-          pendingHydrate.seq
+          pendingHydrate.seq,
+          pendingHydrate.tokenVersion
         );
       }
       return;
@@ -1225,9 +1258,11 @@ export class OnlineRoomManager {
         existingSeat.connected = true;
         existingSeat.disconnectedAt = null;
         this.clearCleanupTimer(room);
+        const cookieAuth = this.getClientCookieAuthToken(clientId);
+        const effectiveAuth = msg.authToken !== undefined ? msg.authToken : cookieAuth;
         const pendingHydrate =
-          msg.authToken !== undefined
-            ? this.applyParticipantAuthToken(room, existingSeat.participantId, msg.authToken)
+          msg.authToken !== undefined || cookieAuth !== null
+            ? this.applyParticipantAuthToken(room, existingSeat.participantId, effectiveAuth)
             : null;
         this.sendMessage(clientId, {
           type: 'ROOM_JOINED',
@@ -1243,7 +1278,8 @@ export class OnlineRoomManager {
             room,
             existingSeat.participantId,
             pendingHydrate.accountId,
-            pendingHydrate.seq
+            pendingHydrate.seq,
+            pendingHydrate.tokenVersion
           );
         }
         return;
@@ -1254,13 +1290,11 @@ export class OnlineRoomManager {
         existingSpectator.connected = true;
         existingSpectator.disconnectedAt = null;
         this.clearCleanupTimer(room);
+        const cookieAuth = this.getClientCookieAuthToken(clientId);
+        const effectiveAuth = msg.authToken !== undefined ? msg.authToken : cookieAuth;
         const pendingHydrate =
-          msg.authToken !== undefined
-            ? this.applyParticipantAuthToken(
-                room,
-                existingSpectator.participantId,
-                msg.authToken
-              )
+          msg.authToken !== undefined || cookieAuth !== null
+            ? this.applyParticipantAuthToken(room, existingSpectator.participantId, effectiveAuth)
             : null;
         this.sendMessage(clientId, {
           type: 'ROOM_JOINED',
@@ -1276,7 +1310,8 @@ export class OnlineRoomManager {
             room,
             existingSpectator.participantId,
             pendingHydrate.accountId,
-            pendingHydrate.seq
+            pendingHydrate.seq,
+            pendingHydrate.tokenVersion
           );
         }
         return;
@@ -1334,10 +1369,12 @@ export class OnlineRoomManager {
         this.promoteConnectedHostIfNeeded(room);
         joiner.ready = joiner.seatIndex === room.hostSeatIndex;
         this.clientSessions.set(clientId, { roomCode: room.roomCode, sessionToken });
+        const effectiveAuth =
+          msg.authToken !== undefined ? msg.authToken : this.getClientCookieAuthToken(clientId);
         const pendingHydrate = this.applyParticipantAuthToken(
           room,
           participantId,
-          msg.authToken
+          effectiveAuth
         );
 
         this.sendMessage(clientId, {
@@ -1355,7 +1392,8 @@ export class OnlineRoomManager {
             room,
             participantId,
             pendingHydrate.accountId,
-            pendingHydrate.seq
+            pendingHydrate.seq,
+            pendingHydrate.tokenVersion
           );
         }
         return;
@@ -1390,7 +1428,9 @@ export class OnlineRoomManager {
       };
       room.spectators.push(spectator);
       this.clientSessions.set(clientId, { roomCode: room.roomCode, sessionToken });
-      const pendingHydrate = this.applyParticipantAuthToken(room, participantId, msg.authToken);
+      const effectiveSpecAuth =
+        msg.authToken !== undefined ? msg.authToken : this.getClientCookieAuthToken(clientId);
+      const pendingHydrate = this.applyParticipantAuthToken(room, participantId, effectiveSpecAuth);
 
       this.sendMessage(clientId, {
         type: 'ROOM_JOINED',
@@ -1407,7 +1447,8 @@ export class OnlineRoomManager {
           room,
           participantId,
           pendingHydrate.accountId,
-          pendingHydrate.seq
+          pendingHydrate.seq,
+          pendingHydrate.tokenVersion
         );
       }
       return;
@@ -1458,9 +1499,12 @@ export class OnlineRoomManager {
         roomCode: room.roomCode,
         sessionToken: record.sessionToken,
       });
+      const cookieAuth = this.getClientCookieAuthToken(clientId);
+      const effectiveReconnectAuth =
+        msg.authToken !== undefined ? msg.authToken : cookieAuth;
       const pendingHydrate =
-        msg.authToken !== undefined
-          ? this.applyParticipantAuthToken(room, record.participantId, msg.authToken)
+        msg.authToken !== undefined || cookieAuth !== null
+          ? this.applyParticipantAuthToken(room, record.participantId, effectiveReconnectAuth)
           : null;
 
       if (found.kind === 'human') {
@@ -1519,7 +1563,8 @@ export class OnlineRoomManager {
           room,
           record.participantId,
           pendingHydrate.accountId,
-          pendingHydrate.seq
+          pendingHydrate.seq,
+          pendingHydrate.tokenVersion
         );
       }
       return;
@@ -2751,18 +2796,28 @@ export class OnlineRoomManager {
     }
 
     if (msg.type === 'SYNC_ACCOUNT_SESSION') {
-      if (msg.authToken !== null && typeof msg.authToken !== 'string') {
+      if (msg.authToken !== undefined && msg.authToken !== null && typeof msg.authToken !== 'string') {
         this.sendError(clientId, 'BAD_MESSAGE', 'Mã phiên tài khoản không hợp lệ.');
         return;
+      }
+      if (msg.authToken === null) {
+        const conn = this.clientConnections.get(clientId);
+        if (conn) {
+          conn.cookieAuthToken = null;
+        }
       }
       const targetParticipantId =
         participant.kind === 'human'
           ? participant.seat.participantId
           : participant.spectator.participantId;
+      const effectiveSyncToken =
+        msg.authToken !== undefined
+          ? msg.authToken
+          : this.getClientCookieAuthToken(clientId);
       const pendingHydrate = this.applyParticipantAuthToken(
         room,
         targetParticipantId,
-        msg.authToken
+        effectiveSyncToken
       );
       this.broadcastSnapshot(room);
       if (pendingHydrate) {
@@ -2770,7 +2825,8 @@ export class OnlineRoomManager {
           room,
           targetParticipantId,
           pendingHydrate.accountId,
-          pendingHydrate.seq
+          pendingHydrate.seq,
+          pendingHydrate.tokenVersion
         );
       }
       return;

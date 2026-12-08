@@ -17,11 +17,11 @@ import {
   type PublicAccountProfile,
 } from '../game/cosmetics';
 import {
-  hashPassword,
+  hashPasswordAsync,
   sanitizeDisplayName,
   validatePassword,
   validateUsername,
-  verifyPassword,
+  verifyPasswordAsync,
 } from './authService';
 
 export class AccountStoreError extends Error {
@@ -42,6 +42,7 @@ export interface AccountRecord {
   usernameLower: string;
   displayName: string;
   passwordHash: string;
+  tokenVersion: number;
   coins: number;
   unlockedItems: string[];
   loadout: PlayerCosmeticLoadout;
@@ -55,12 +56,13 @@ export interface AccountRecord {
   updatedAt: number;
 }
 
-interface MongoAccountDocument {
+export interface MongoAccountDocument {
   _id: string;
   username: string;
   usernameLower: string;
   displayName: string;
   passwordHash: string;
+  tokenVersion?: number;
   coins: number;
   unlockedItems: string[];
   loadout: PlayerCosmeticLoadout;
@@ -106,6 +108,8 @@ export interface AccountStore {
   createAccount: (input: CreateAccountInput) => Promise<PublicAccountProfile>;
   authenticateUser: (username: string, password: string) => Promise<PublicAccountProfile | null>;
   findById: (accountId: string) => Promise<PublicAccountProfile | null>;
+  getTokenVersion: (accountId: string) => Promise<number | null>;
+  revokeSessions: (accountId: string) => Promise<number | null>;
   updateDisplayName: (accountId: string, displayName: string) => Promise<PublicAccountProfile>;
   purchaseCosmeticItem: (accountId: string, itemId: string) => Promise<PublicAccountProfile>;
   equipLoadout: (
@@ -138,6 +142,10 @@ export function toPublicAccountProfile(record: AccountRecord): PublicAccountProf
   };
 }
 
+function normalizeTokenVersion(raw: unknown): number {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : 0;
+}
+
 function fromMongoDoc(doc: MongoAccountDocument): AccountRecord {
   const unlockedItems = mergeUnlockedItems(doc.unlockedItems);
   return {
@@ -146,6 +154,7 @@ function fromMongoDoc(doc: MongoAccountDocument): AccountRecord {
     usernameLower: doc.usernameLower,
     displayName: doc.displayName,
     passwordHash: doc.passwordHash,
+    tokenVersion: normalizeTokenVersion(doc.tokenVersion),
     coins: doc.coins,
     unlockedItems,
     loadout: sanitizeCosmeticLoadout(doc.loadout, unlockedItems),
@@ -215,6 +224,8 @@ export class LocalFileAccountStore implements AccountStore {
   private readonly recordsById = new Map<string, AccountRecord>();
   private readonly idByUsernameLower = new Map<string, string>();
   private initialized = false;
+  private persistDirty = false;
+  private persistLoopPromise: Promise<void> | null = null;
 
   constructor(filePath: string | null = null) {
     this.filePath = filePath;
@@ -227,7 +238,7 @@ export class LocalFileAccountStore implements AccountStore {
 
     try {
       if (!fs.existsSync(this.filePath)) return;
-      const raw = fs.readFileSync(this.filePath, 'utf8');
+      const raw = await fs.promises.readFile(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as unknown;
       if (!Array.isArray(parsed)) return;
 
@@ -244,6 +255,7 @@ export class LocalFileAccountStore implements AccountStore {
           usernameLower: String(rec.usernameLower),
           displayName: sanitizeDisplayName(rec.displayName, String(rec.username)),
           passwordHash: String(rec.passwordHash),
+          tokenVersion: normalizeTokenVersion(rec.tokenVersion),
           coins: Number.isFinite(rec.coins) ? Math.max(0, Math.floor(rec.coins!)) : 0,
           unlockedItems,
           loadout: sanitizeCosmeticLoadout(rec.loadout, unlockedItems),
@@ -267,17 +279,44 @@ export class LocalFileAccountStore implements AccountStore {
   }
 
   async close(): Promise<void> {
-    this.persistSync();
+    this.schedulePersist();
+    await this.flushPersist();
   }
 
-  private persistSync(): void {
+  private schedulePersist(): void {
     if (!this.filePath) return;
-    const dir = path.dirname(this.filePath);
-    fs.mkdirSync(dir, { recursive: true });
-    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    const serialized = JSON.stringify(Array.from(this.recordsById.values()), null, 2);
-    fs.writeFileSync(tmpPath, serialized, 'utf8');
-    fs.renameSync(tmpPath, this.filePath);
+    this.persistDirty = true;
+    if (!this.persistLoopPromise) {
+      this.persistLoopPromise = this.runPersistLoop().finally(() => {
+        this.persistLoopPromise = null;
+      });
+    }
+  }
+
+  private async runPersistLoop(): Promise<void> {
+    while (this.persistDirty) {
+      this.persistDirty = false;
+      if (!this.filePath) return;
+      const dir = path.dirname(this.filePath);
+      await fs.promises.mkdir(dir, { recursive: true });
+      const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.${Math.random()
+        .toString(36)
+        .slice(2, 7)}.tmp`;
+      const serialized = JSON.stringify(Array.from(this.recordsById.values()), null, 2);
+      await fs.promises.writeFile(tmpPath, serialized, 'utf8');
+      await fs.promises.rename(tmpPath, this.filePath);
+    }
+  }
+
+  async flushPersist(): Promise<void> {
+    while (this.persistDirty || this.persistLoopPromise) {
+      if (!this.persistLoopPromise && this.persistDirty) {
+        this.schedulePersist();
+      }
+      if (this.persistLoopPromise) {
+        await this.persistLoopPromise;
+      }
+    }
   }
 
   async createAccount(input: CreateAccountInput): Promise<PublicAccountProfile> {
@@ -294,13 +333,19 @@ export class LocalFileAccountStore implements AccountStore {
       throw new AccountStoreError('USERNAME_TAKEN', 409, 'Tên đăng nhập này đã có người sử dụng.');
     }
 
+    const passwordHash = await hashPasswordAsync(passCheck.password);
+    if (this.idByUsernameLower.has(userCheck.usernameLower)) {
+      throw new AccountStoreError('USERNAME_TAKEN', 409, 'Tên đăng nhập này đã có người sử dụng.');
+    }
+
     const now = Date.now();
     const record: AccountRecord = {
       accountId: crypto.randomUUID(),
       username: userCheck.username,
       usernameLower: userCheck.usernameLower,
       displayName: sanitizeDisplayName(input.displayName, userCheck.username),
-      passwordHash: hashPassword(passCheck.password),
+      passwordHash,
+      tokenVersion: 0,
       coins: STARTER_COINS,
       unlockedItems: [...STARTER_UNLOCKED_ITEM_IDS],
       loadout: { ...DEFAULT_COSMETIC_LOADOUT },
@@ -316,7 +361,7 @@ export class LocalFileAccountStore implements AccountStore {
 
     this.recordsById.set(record.accountId, record);
     this.idByUsernameLower.set(record.usernameLower, record.accountId);
-    this.persistSync();
+    this.schedulePersist();
     return toPublicAccountProfile(record);
   }
 
@@ -331,7 +376,7 @@ export class LocalFileAccountStore implements AccountStore {
     if (!id) return null;
     const rec = this.recordsById.get(id);
     if (!rec) return null;
-    if (!verifyPassword(password, rec.passwordHash)) {
+    if (!(await verifyPasswordAsync(password, rec.passwordHash))) {
       return null;
     }
     return toPublicAccountProfile(rec);
@@ -341,6 +386,22 @@ export class LocalFileAccountStore implements AccountStore {
     await this.init();
     const rec = this.recordsById.get(accountId);
     return rec ? toPublicAccountProfile(rec) : null;
+  }
+
+  async getTokenVersion(accountId: string): Promise<number | null> {
+    await this.init();
+    const rec = this.recordsById.get(accountId);
+    return rec ? normalizeTokenVersion(rec.tokenVersion) : null;
+  }
+
+  async revokeSessions(accountId: string): Promise<number | null> {
+    await this.init();
+    const rec = this.recordsById.get(accountId);
+    if (!rec) return null;
+    rec.tokenVersion = normalizeTokenVersion(rec.tokenVersion) + 1;
+    rec.updatedAt = Date.now();
+    this.schedulePersist();
+    return rec.tokenVersion;
   }
 
   async updateDisplayName(
@@ -354,7 +415,7 @@ export class LocalFileAccountStore implements AccountStore {
     }
     rec.displayName = sanitizeDisplayName(displayName, rec.username);
     rec.updatedAt = Date.now();
-    this.persistSync();
+    this.schedulePersist();
     return toPublicAccountProfile(rec);
   }
 
@@ -387,7 +448,7 @@ export class LocalFileAccountStore implements AccountStore {
     unlockedSet.add(itemId);
     rec.unlockedItems = Array.from(unlockedSet);
     rec.updatedAt = Date.now();
-    this.persistSync();
+    this.schedulePersist();
     return toPublicAccountProfile(rec);
   }
 
@@ -407,7 +468,7 @@ export class LocalFileAccountStore implements AccountStore {
     );
     rec.loadout = nextLoadout;
     rec.updatedAt = Date.now();
-    this.persistSync();
+    this.schedulePersist();
     return toPublicAccountProfile(rec);
   }
 
@@ -455,7 +516,7 @@ export class LocalFileAccountStore implements AccountStore {
       }
     }
     rec.updatedAt = Date.now();
-    this.persistSync();
+    this.schedulePersist();
 
     return {
       applied: true,
@@ -472,8 +533,11 @@ export class MongoAccountStore implements AccountStore {
   private collection: Collection<MongoAccountDocument> | null = null;
   private initPromise: Promise<void> | null = null;
 
-  constructor(uri: string) {
+  constructor(uri: string, injectedCollection?: Collection<MongoAccountDocument>) {
     this.uri = uri;
+    if (injectedCollection) {
+      this.collection = injectedCollection;
+    }
   }
 
   async init(): Promise<void> {
@@ -534,13 +598,15 @@ export class MongoAccountStore implements AccountStore {
       throw new AccountStoreError('INVALID_INPUT', 400, passCheck.error ?? 'Mật khẩu không hợp lệ.');
     }
 
+    const passwordHash = await hashPasswordAsync(passCheck.password);
     const now = Date.now();
     const doc: MongoAccountDocument = {
       _id: crypto.randomUUID(),
       username: userCheck.username,
       usernameLower: userCheck.usernameLower,
       displayName: sanitizeDisplayName(input.displayName, userCheck.username),
-      passwordHash: hashPassword(passCheck.password),
+      passwordHash,
+      tokenVersion: 0,
       coins: STARTER_COINS,
       unlockedItems: [...STARTER_UNLOCKED_ITEM_IDS],
       loadout: { ...DEFAULT_COSMETIC_LOADOUT },
@@ -576,7 +642,7 @@ export class MongoAccountStore implements AccountStore {
     if (!trimmed || typeof password !== 'string') return null;
     const doc = await col.findOne({ usernameLower: trimmed });
     if (!doc) return null;
-    if (!verifyPassword(password, doc.passwordHash)) {
+    if (!(await verifyPasswordAsync(password, doc.passwordHash))) {
       return null;
     }
     return toPublicAccountProfile(fromMongoDoc(doc));
@@ -586,6 +652,25 @@ export class MongoAccountStore implements AccountStore {
     const col = await this.getCollection();
     const doc = await col.findOne({ _id: accountId });
     return doc ? toPublicAccountProfile(fromMongoDoc(doc)) : null;
+  }
+
+  async getTokenVersion(accountId: string): Promise<number | null> {
+    const col = await this.getCollection();
+    const doc = await col.findOne({ _id: accountId });
+    return doc ? normalizeTokenVersion(doc.tokenVersion) : null;
+  }
+
+  async revokeSessions(accountId: string): Promise<number | null> {
+    const col = await this.getCollection();
+    const updated = await col.findOneAndUpdate(
+      { _id: accountId },
+      {
+        $inc: { tokenVersion: 1 },
+        $set: { updatedAt: Date.now() },
+      },
+      { returnDocument: 'after' }
+    );
+    return updated ? normalizeTokenVersion(updated.tokenVersion) : null;
   }
 
   async updateDisplayName(

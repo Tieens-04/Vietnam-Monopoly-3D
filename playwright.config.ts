@@ -22,6 +22,7 @@ export default defineConfig({
     env: {
       PORT: '3099',
       NODE_ENV: 'production',
+      AUTH_TOKEN_SECRET: 'playwright-e2e-local-secret',
     },
     reuseExistingServer: false,
     timeout: 30_000,

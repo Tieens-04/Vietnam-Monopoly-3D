@@ -293,7 +293,7 @@ export type ClientToServerMessage =
       intent: TilePingIntent;
     }
   | { type: 'RESET_SERIES_SCORE' }
-  | { type: 'SYNC_ACCOUNT_SESSION'; authToken: string | null }
+  | { type: 'SYNC_ACCOUNT_SESSION'; authToken?: string | null }
   | { type: 'PING' };
 
 export type OnlineSoundEffect =

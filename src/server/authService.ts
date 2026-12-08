@@ -17,13 +17,18 @@ export function resolveAuthTokenSecret(explicitSecret?: string): string {
     return fromEnv;
   }
   if (process.env.NODE_ENV === 'production') {
-    if (!warnedMissingProdSecret) {
-      warnedMissingProdSecret = true;
-      console.warn(
-        '[auth] AUTH_TOKEN_SECRET is not set in production; using an ephemeral process secret (sessions will reset on server restart).'
-      );
+    if (process.env.ALLOW_EPHEMERAL_AUTH_SECRET === 'true') {
+      if (!warnedMissingProdSecret) {
+        warnedMissingProdSecret = true;
+        console.warn(
+          '[auth] AUTH_TOKEN_SECRET is not set in production (ALLOW_EPHEMERAL_AUTH_SECRET=true); using an ephemeral process secret (sessions will reset on server restart).'
+        );
+      }
+      return RUNTIME_FALLBACK_SECRET;
     }
-    return RUNTIME_FALLBACK_SECRET;
+    throw new Error(
+      '[auth] AUTH_TOKEN_SECRET is required when NODE_ENV=production (set AUTH_TOKEN_SECRET or ALLOW_EPHEMERAL_AUTH_SECRET=true).'
+    );
   }
   return DEV_LOCAL_AUTH_SECRET;
 }
@@ -92,13 +97,58 @@ export function sanitizeDisplayName(raw: unknown, fallbackUsername = 'Tỷ Phú'
   return cleaned || fallbackUsername.slice(0, 22);
 }
 
-export function hashPassword(password: string): string {
+const MAX_CONCURRENT_SCRYPT = 4;
+const MAX_QUEUED_SCRYPT = 64;
+let activeScryptCount = 0;
+const scryptWaitQueue: Array<() => void> = [];
+
+export class AuthBusyError extends Error {
+  readonly statusCode = 503;
+
+  constructor(message = 'Hệ thống xác thực đang bận. Vui lòng thử lại sau giây lát.') {
+    super(message);
+    this.name = 'AuthBusyError';
+  }
+}
+
+async function runWithScryptSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeScryptCount >= MAX_CONCURRENT_SCRYPT) {
+    if (scryptWaitQueue.length >= MAX_QUEUED_SCRYPT) {
+      throw new AuthBusyError();
+    }
+    await new Promise<void>((resolve) => {
+      scryptWaitQueue.push(resolve);
+    });
+  }
+  activeScryptCount += 1;
+  try {
+    return await fn();
+  } finally {
+    activeScryptCount -= 1;
+    const next = scryptWaitQueue.shift();
+    if (next) next();
+  }
+}
+
+function scryptAsync(password: string, salt: string, keylen: number): Promise<Buffer> {
+  return runWithScryptSlot(
+    () =>
+      new Promise<Buffer>((resolve, reject) => {
+        crypto.scrypt(password, salt, keylen, (err, derived) => {
+          if (err) reject(err);
+          else resolve(derived);
+        });
+      })
+  );
+}
+
+export async function hashPasswordAsync(password: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  const derived = (await scryptAsync(password, salt, 64)).toString('hex');
   return `${salt}:${derived}`;
 }
 
-export function verifyPassword(password: string, storedHash: string): boolean {
+export async function verifyPasswordAsync(password: string, storedHash: string): Promise<boolean> {
   if (typeof storedHash !== 'string') return false;
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
@@ -108,12 +158,15 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   }
   try {
     const expectedBuf = Buffer.from(expectedHex, 'hex');
-    const derivedBuf = crypto.scryptSync(password, salt, expectedBuf.length);
+    const derivedBuf = await scryptAsync(password, salt, expectedBuf.length);
     if (derivedBuf.length !== expectedBuf.length) {
       return false;
     }
     return crypto.timingSafeEqual(derivedBuf, expectedBuf);
-  } catch {
+  } catch (err) {
+    if (err instanceof AuthBusyError) {
+      throw err;
+    }
     return false;
   }
 }
@@ -121,6 +174,7 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 export interface AuthTokenClaims {
   accountId: string;
   username: string;
+  tokenVersion: number;
   iat: number;
   exp: number;
 }
@@ -128,19 +182,27 @@ export interface AuthTokenClaims {
 interface RawAuthTokenPayload {
   sub: string;
   username: string;
+  ver?: number;
   iat: number;
   exp: number;
 }
 
 export function signAuthToken(
-  input: { accountId: string; username: string },
+  input: { accountId: string; username: string; tokenVersion?: number },
   secret: string,
   nowMs = Date.now(),
   ttlMs = AUTH_TOKEN_TTL_MS
 ): string {
+  const ver =
+    typeof input.tokenVersion === 'number' &&
+    Number.isInteger(input.tokenVersion) &&
+    input.tokenVersion >= 0
+      ? input.tokenVersion
+      : 0;
   const payload: RawAuthTokenPayload = {
     sub: input.accountId,
     username: input.username,
+    ver,
     iat: nowMs,
     exp: nowMs + ttlMs,
   };
@@ -189,7 +251,9 @@ export function verifyAuthToken(
       typeof parsed.username !== 'string' ||
       typeof parsed.exp !== 'number' ||
       typeof parsed.iat !== 'number' ||
-      parsed.exp <= nowMs
+      parsed.exp <= nowMs ||
+      (parsed.ver !== undefined &&
+        (typeof parsed.ver !== 'number' || !Number.isInteger(parsed.ver) || parsed.ver < 0))
     ) {
       return null;
     }
@@ -197,6 +261,7 @@ export function verifyAuthToken(
     return {
       accountId: parsed.sub,
       username: parsed.username,
+      tokenVersion: parsed.ver ?? 0,
       iat: parsed.iat,
       exp: parsed.exp,
     };

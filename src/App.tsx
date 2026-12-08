@@ -764,30 +764,48 @@ export default function App() {
   const onlineRoomCode = online.roomSnapshot?.roomCode ?? null;
   const onlineParticipantId = online.yourParticipantId;
   const onlineParticipants = online.roomSnapshot?.participants ?? null;
+  const onlineSessionTokenRef = useRef<string | null>(online.sessionToken);
+  onlineSessionTokenRef.current = online.sessionToken;
 
   const syncAccountSessionRef = useRef(online.syncAccountSession);
   syncAccountSessionRef.current = online.syncAccountSession;
+  const refreshSocketForCookieSyncRef = useRef(online.refreshSocketForCookieSync);
+  refreshSocketForCookieSyncRef.current = online.refreshSocketForCookieSync;
+  const accountId = accountSession.account?.accountId ?? null;
   const accountLoadoutKey = JSON.stringify(accountSession.account?.loadout ?? null);
   const prevSyncRoomRef = useRef<string | null>(null);
+  const prevSyncAccountIdRef = useRef<string | null>(accountId);
   const prevSyncStateRef = useRef<string>('');
 
   useEffect(() => {
     if (!online.isSynced || !onlineRoomCode) {
       prevSyncRoomRef.current = null;
+      prevSyncAccountIdRef.current = accountId;
       prevSyncStateRef.current = '';
       return;
     }
-    const nextState = `${accountSession.authToken ?? ''}:${accountLoadoutKey}`;
+    const nextState = `${accountId ?? ''}:${accountSession.authToken ?? ''}:${accountLoadoutKey}`;
     if (prevSyncRoomRef.current !== onlineRoomCode) {
       prevSyncRoomRef.current = onlineRoomCode;
+      prevSyncAccountIdRef.current = accountId;
       prevSyncStateRef.current = nextState;
       return;
     }
+    const prevAccountId = prevSyncAccountIdRef.current;
     if (prevSyncStateRef.current !== nextState) {
       prevSyncStateRef.current = nextState;
-      syncAccountSessionRef.current(accountSession.authToken);
+      prevSyncAccountIdRef.current = accountId;
+      if (accountId === null) {
+        syncAccountSessionRef.current(null);
+      } else if (accountSession.authToken) {
+        syncAccountSessionRef.current(accountSession.authToken);
+      } else if (prevAccountId !== accountId) {
+        refreshSocketForCookieSyncRef.current();
+      } else {
+        syncAccountSessionRef.current(undefined);
+      }
     }
-  }, [online.isSynced, onlineRoomCode, accountSession.authToken, accountLoadoutKey]);
+  }, [online.isSynced, onlineRoomCode, accountId, accountSession.authToken, accountLoadoutKey]);
 
   onlineParticipantIdRef.current = onlineParticipantId;
   onlineRoomStatusRef.current = online.roomSnapshot?.status ?? null;
@@ -810,6 +828,14 @@ export default function App() {
 
     const client = new VoiceMeshClient({
       myParticipantId: onlineParticipantId,
+      getRtcAuthHeaders: () => {
+        const headers: Record<string, string> = {};
+        if (onlineRoomCode) headers['x-bt-room-code'] = onlineRoomCode;
+        if (onlineSessionTokenRef.current) {
+          headers['x-bt-session-token'] = onlineSessionTokenRef.current;
+        }
+        return headers;
+      },
       sendSignal: (targetParticipantId, signal) => {
         sendRtcSignalRef.current(targetParticipantId, signal);
       },

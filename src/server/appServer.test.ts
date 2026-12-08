@@ -199,7 +199,26 @@ test('Phase 1 Task 3: GET /api/rtc-config appends TURN server from TURN_URLS (si
     async () => {
       const srv = await startHttpTestServer();
       try {
-        const res1 = await fetch(`${srv.baseUrl}/api/rtc-config`);
+        // Anonymous request gets STUN-only (does not leak TURN credentials)
+        const anonRes = await fetch(`${srv.baseUrl}/api/rtc-config`);
+        assert.equal(anonRes.status, 200);
+        const anonBody = (await anonRes.json()) as { iceServers?: RTCIceServer[] };
+        assert.deepEqual(anonBody.iceServers, [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun.cloudflare.com:3478' },
+        ]);
+
+        // Authenticated account receives configured TURN servers
+        const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'rtc_tester', password: 'password123' }),
+        });
+        assert.equal(regRes.status, 201);
+        const { authToken } = (await regRes.json()) as { authToken: string };
+        const authHeaders = { Authorization: `Bearer ${authToken}` };
+
+        const res1 = await fetch(`${srv.baseUrl}/api/rtc-config`, { headers: authHeaders });
         assert.equal(res1.status, 200);
         const body1 = (await res1.json()) as { iceServers?: RTCIceServer[] };
         assert.deepEqual(body1.iceServers, [
@@ -220,7 +239,7 @@ test('Phase 1 Task 3: GET /api/rtc-config appends TURN server from TURN_URLS (si
             TURN_CREDENTIAL: 'secret',
           },
           async () => {
-            const res2 = await fetch(`${srv.baseUrl}/api/rtc-config`);
+            const res2 = await fetch(`${srv.baseUrl}/api/rtc-config`, { headers: authHeaders });
             assert.equal(res2.status, 200);
             const body2 = (await res2.json()) as { iceServers?: RTCIceServer[] };
             assert.deepEqual(body2.iceServers, [
@@ -243,7 +262,7 @@ test('Phase 1 Task 3: GET /api/rtc-config appends TURN server from TURN_URLS (si
             TURN_CREDENTIAL: 'ignored',
           },
           async () => {
-            const res3 = await fetch(`${srv.baseUrl}/api/rtc-config`);
+            const res3 = await fetch(`${srv.baseUrl}/api/rtc-config`, { headers: authHeaders });
             assert.equal(res3.status, 200);
             const body3 = (await res3.json()) as { iceServers?: RTCIceServer[] };
             assert.deepEqual(body3.iceServers, [
@@ -493,10 +512,20 @@ test('Accounts & Shop REST API: register, cookie/bearer auth, catalog, purchase,
     assert.equal(equipJson.account.loadout.diceSkin, 'neon_crystal');
     assert.equal(equipJson.account.loadout.titleId, 'rookie_tycoon');
 
-    // 10. Logout clears cookie
-    const logoutRes = await fetch(`${srv.baseUrl}/api/auth/logout`, { method: 'POST' });
+    // 10. Logout clears cookie AND revokes previous bearer token via tokenVersion
+    const logoutRes = await fetch(`${srv.baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: bearer },
+    });
     assert.equal(logoutRes.status, 200);
     assert.match(logoutRes.headers.get('set-cookie') || '', /Max-Age=0/);
+
+    const revokedMeRes = await fetch(`${srv.baseUrl}/api/auth/me`, {
+      headers: { Authorization: bearer },
+    });
+    assert.equal(revokedMeRes.status, 200);
+    const revokedMeJson = (await revokedMeRes.json()) as { account: unknown };
+    assert.equal(revokedMeJson.account, null);
   } finally {
     await srv.close();
   }

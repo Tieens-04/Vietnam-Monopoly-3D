@@ -120,6 +120,7 @@ export interface VoiceMeshClientOptions {
   getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStreamLike>;
   isSecureContext?: boolean | (() => boolean);
   fetchIceServers?: () => Promise<RTCIceServer[]>;
+  getRtcAuthHeaders?: () => Record<string, string>;
   createAudioContext?: () => AudioContextLike | null;
   attachRemoteAudioElement?: (
     participantId: string,
@@ -255,7 +256,9 @@ function attachBrowserRemoteAudioElement(
   };
 }
 
-async function fetchDefaultIceServers(): Promise<RTCIceServer[]> {
+async function fetchDefaultIceServers(
+  getHeaders?: () => Record<string, string>
+): Promise<RTCIceServer[]> {
   if (typeof fetch !== 'function') {
     return cloneIceServers(DEFAULT_ICE_SERVERS);
   }
@@ -266,10 +269,12 @@ async function fetchDefaultIceServers(): Promise<RTCIceServer[]> {
       }, RTC_CONFIG_FETCH_TIMEOUT_MS)
     : null;
   try {
-    const res = await fetch(
-      resolveApiUrl('/api/rtc-config'),
-      controller ? { signal: controller.signal } : undefined
-    );
+    const headers = getHeaders ? getHeaders() : undefined;
+    const res = await fetch(resolveApiUrl('/api/rtc-config'), {
+      credentials: 'include',
+      ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
     if (!res.ok) {
       return cloneIceServers(DEFAULT_ICE_SERVERS);
     }
@@ -386,8 +391,10 @@ export class VoiceMeshClient {
       this.iceServersFetcher = options.fetchIceServers;
       this.iceServersReadyPromise = this.loadIceServers(options.fetchIceServers);
     } else if (typeof window !== 'undefined' && typeof fetch === 'function') {
-      this.iceServersFetcher = fetchDefaultIceServers;
-      this.iceServersReadyPromise = this.loadIceServers(fetchDefaultIceServers);
+      const getHeaders = options.getRtcAuthHeaders;
+      const fetcher = () => fetchDefaultIceServers(getHeaders);
+      this.iceServersFetcher = fetcher;
+      this.iceServersReadyPromise = this.loadIceServers(fetcher);
     }
   }
 
