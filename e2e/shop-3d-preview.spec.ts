@@ -73,3 +73,134 @@ test('AccountShopModal renders live interactive 3D and HUD previews across all S
 
   expect(errors).toEqual([]);
 });
+
+test('ShopCosmeticPreview3D recovers cleanly after WEBGL_lose_context and AccountShopModal blocks global hotkeys', async ({
+  page,
+}) => {
+  const errors = attachZeroErrorGuard(page);
+
+  await page.addInitScript(() => {
+    const win = window as unknown as {
+      __btShopGlEntries?: Array<{
+        canvas: HTMLCanvasElement;
+        gl: WebGL2RenderingContext | WebGLRenderingContext;
+      }>;
+    };
+    win.__btShopGlEntries = [];
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (
+      this: HTMLCanvasElement,
+      type: string,
+      ...args: unknown[]
+    ) {
+      const ctx = origGetContext.apply(this, [type, ...args] as never);
+      if (ctx && (type === 'webgl2' || type === 'webgl')) {
+        win.__btShopGlEntries!.push({
+          canvas: this,
+          gl: ctx as WebGL2RenderingContext | WebGLRenderingContext,
+        });
+      }
+      return ctx;
+    } as typeof HTMLCanvasElement.prototype.getContext;
+  });
+
+  await page.goto('/');
+  await page.getByTestId('bt-open-account-shop-btn').click();
+  await expect(page.getByTestId('bt-account-shop-modal')).toBeVisible();
+
+  const stage3d = page.getByTestId('bt-shop-3d-preview');
+  await expect(stage3d).toBeVisible();
+  await expect(stage3d.locator('canvas')).toBeVisible();
+
+  // Move focus off initial Close button onto dialog container, then press global hotkeys -> body attributes & modal must stay intact
+  await page.evaluate(() => {
+    const dialog = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-labelledby="account-shop-modal-title"]'
+    );
+    dialog?.focus();
+  });
+  const beforeState = await page.locator('body').getAttribute('data-state');
+  const beforeTheme = await page.locator('body').getAttribute('data-theme');
+  const beforeCinematic = await page.locator('body').getAttribute('data-cinematic');
+  for (const key of ['KeyN', 'KeyC', 'KeyP', 'KeyM', 'KeyR', 'Space']) {
+    await page.keyboard.press(key);
+  }
+  await expect(page.getByTestId('bt-account-shop-modal')).toBeVisible();
+  await expect(page.locator('body')).toHaveAttribute('data-state', beforeState ?? 'title');
+  await expect(page.locator('body')).toHaveAttribute('data-theme', beforeTheme ?? 'day');
+  await expect(page.locator('body')).toHaveAttribute(
+    'data-cinematic',
+    beforeCinematic ?? 'on'
+  );
+
+  // Trigger real WebGL context loss on ShopCosmeticPreview3D canvas, then restore it
+  const lost = await page.evaluate(() => {
+    const win = window as unknown as {
+      __btShopGlEntries?: Array<{
+        canvas: HTMLCanvasElement;
+        gl: WebGL2RenderingContext | WebGLRenderingContext;
+      }>;
+      __btShopLoseExt?: WEBGL_lose_context | null;
+      __btShopLostGl?: WebGL2RenderingContext | WebGLRenderingContext | null;
+    };
+    const stageEl = document.querySelector('[data-testid="bt-shop-3d-preview"]');
+    if (!stageEl) return false;
+    const entry = (win.__btShopGlEntries ?? []).find(
+      (item) => stageEl.contains(item.canvas) && !item.gl.isContextLost()
+    );
+    if (!entry) return false;
+    const ext = entry.gl.getExtension('WEBGL_lose_context');
+    if (!ext) return false;
+    win.__btShopLoseExt = ext;
+    win.__btShopLostGl = entry.gl;
+    ext.loseContext();
+    return entry.gl.isContextLost();
+  });
+  expect(lost).toBe(true);
+  await expect(stage3d).toBeVisible();
+
+  await page.evaluate(() => {
+    const win = window as unknown as { __btShopLoseExt?: WEBGL_lose_context | null };
+    win.__btShopLoseExt?.restoreContext();
+  });
+
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const stageEl = document.querySelector('[data-testid="bt-shop-3d-preview"]');
+          const entries = (
+            window as unknown as {
+              __btShopGlEntries?: Array<{
+                canvas: HTMLCanvasElement;
+                gl: WebGL2RenderingContext | WebGLRenderingContext;
+              }>;
+            }
+          ).__btShopGlEntries;
+          return Boolean(
+            stageEl &&
+              entries?.some(
+                (item) => stageEl.contains(item.canvas) && !item.gl.isContextLost()
+              )
+          );
+        }),
+      { timeout: 10_000 }
+    )
+    .toBe(true);
+
+  await expect(stage3d.locator('canvas')).toBeVisible();
+  const boxAfterRestore = await stage3d.locator('canvas').boundingBox();
+  expect(boxAfterRestore && boxAfterRestore.width >= 180 && boxAfterRestore.height >= 140).toBe(
+    true
+  );
+
+  await page.getByTestId('bt-preview-btn-diceSkin:gold_9999').click();
+  await page.getByTestId('bt-shop-3d-action-btn').click();
+  await expect(stage3d).toContainText('Vàng Ròng 9999');
+
+  // Escape closes AccountShopModal cleanly without toggling background state
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('bt-account-shop-modal')).toBeHidden();
+
+  expect(errors).toEqual([]);
+});
