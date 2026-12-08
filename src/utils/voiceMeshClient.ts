@@ -138,6 +138,20 @@ const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [
 const DEFAULT_ICE_RESTART_DELAY_MS = 4000;
 const DEFAULT_SPEAKING_POLL_INTERVAL_MS = 120;
 const DEFAULT_SPEAKING_RMS_THRESHOLD = 0.025;
+
+function isSdpAudioInactive(sdp: string): boolean {
+  return (
+    /(?:^|\r?\n)a=inactive(?:\r?\n|$)/.test(sdp) &&
+    !/(?:^|\r?\n)a=(?:sendrecv|sendonly|recvonly)(?:\r?\n|$)/.test(sdp)
+  );
+}
+
+function isSdpAudioNotSending(sdp: string): boolean {
+  return (
+    /(?:^|\r?\n)a=(?:recvonly|inactive)(?:\r?\n|$)/.test(sdp) &&
+    !/(?:^|\r?\n)a=(?:sendrecv|sendonly)(?:\r?\n|$)/.test(sdp)
+  );
+}
 const RTC_CONFIG_FETCH_TIMEOUT_MS = 6000;
 
 const AUDIO_CONSTRAINTS: MediaStreamConstraints = {
@@ -279,6 +293,7 @@ interface PeerRecord {
   pc: RTCPeerConnectionLike;
   makingOffer: boolean;
   needsNegotiation: boolean;
+  suppressIdleRenegotiation: boolean;
   holdingOutgoingIce: boolean;
   pendingOutgoingIceCandidates: RTCIceCandidateInit[];
   pendingTrackUpdate: Promise<void> | null;
@@ -669,6 +684,7 @@ export class VoiceMeshClient {
       if (peer.disposed || peer.connectionState === 'closed' || peer.connectionState === 'connected') {
         continue;
       }
+      peer.suppressIdleRenegotiation = false;
       peer.needsNegotiation = true;
       if (typeof peer.pc.restartIce === 'function') {
         peer.pc.restartIce();
@@ -754,6 +770,7 @@ export class VoiceMeshClient {
       pc,
       makingOffer: false,
       needsNegotiation: false,
+      suppressIdleRenegotiation: false,
       holdingOutgoingIce: false,
       pendingOutgoingIceCandidates: [],
       pendingTrackUpdate: null,
@@ -922,6 +939,10 @@ export class VoiceMeshClient {
 
   private async negotiatePeer(peer: PeerRecord): Promise<void> {
     if (this.disposed || peer.disposed || this.peers.get(peer.participantId) !== peer) return;
+    if (peer.suppressIdleRenegotiation && !this.localAudioTrack) {
+      peer.needsNegotiation = false;
+      return;
+    }
     if (peer.makingOffer) {
       peer.needsNegotiation = true;
       return;
@@ -1031,6 +1052,22 @@ export class VoiceMeshClient {
 
         if (signal.kind === 'offer') {
           this.adoptAssociatedAudioTransceiver(peer);
+          if (!isSdpAudioNotSending(signal.sdp)) {
+            peer.suppressIdleRenegotiation = false;
+          } else if (!this.localAudioTrack || !peer.audioSender?.track) {
+            peer.suppressIdleRenegotiation = true;
+            peer.needsNegotiation = false;
+          }
+        } else if (signal.kind === 'answer') {
+          if (
+            isSdpAudioInactive(signal.sdp) &&
+            (!this.localAudioTrack || !peer.audioSender?.track)
+          ) {
+            peer.suppressIdleRenegotiation = true;
+            peer.needsNegotiation = false;
+          } else if (!isSdpAudioNotSending(signal.sdp)) {
+            peer.suppressIdleRenegotiation = false;
+          }
         }
       } finally {
         peer.isSettingRemoteAnswerPending = false;
@@ -1066,6 +1103,13 @@ export class VoiceMeshClient {
           if (this.disposed || peer.disposed || this.peers.get(peer.participantId) !== peer) return;
           const localDesc = pc.localDescription ?? answer;
           if (localDesc?.sdp) {
+            if (
+              isSdpAudioInactive(localDesc.sdp) &&
+              (!this.localAudioTrack || !peer.audioSender?.track)
+            ) {
+              peer.suppressIdleRenegotiation = true;
+              peer.needsNegotiation = false;
+            }
             this.sendSignalFn(peer.participantId, {
               kind: 'answer',
               sdp: localDesc.sdp,
@@ -1262,6 +1306,7 @@ export class VoiceMeshClient {
     stream: MediaStreamLike
   ): void {
     if (this.disposed || peer.disposed || peer.connectionState === 'closed') return;
+    peer.suppressIdleRenegotiation = false;
     const pc = peer.pc;
 
     const transceivers = pc.getTransceivers?.() ?? [];
@@ -1559,6 +1604,7 @@ export class VoiceMeshClient {
       const state = peer.connectionState;
       if (state !== 'failed' && state !== 'disconnected') return;
       if (peer.polite) {
+        peer.suppressIdleRenegotiation = false;
         peer.pc.restartIce?.();
       }
     }, this.iceRestartDelayMs);

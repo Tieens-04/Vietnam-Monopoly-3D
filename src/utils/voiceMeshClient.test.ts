@@ -1248,3 +1248,108 @@ test('Render Voice Hardening: buffers outgoing ICE behind offer/answer, drops ro
   }
 });
 
+test('Idle recvonly/inactive SDP stops Chrome renegotiation storm while preserving mic upgrade and reconnectAllPeers', async () => {
+  const sentSignals: Array<{ to: string; signal: RtcSignalPayload }> = [];
+  const pcs: MockRTCPeerConnection[] = [];
+
+  const client = new VoiceMeshClient({
+    myParticipantId: 'p_0001',
+    sendSignal: (to, signal) => sentSignals.push({ to, signal }),
+    isSecureContext: true,
+    fetchIceServers: async () => [{ urls: 'stun:stun.l.google.com:19302' }],
+    createPeerConnection: (cfg) => {
+      const pc = new MockRTCPeerConnection(cfg);
+      pcs.push(pc);
+      return pc;
+    },
+    getUserMedia: async () => createMockStream([createMockTrack('mic-upgrade')]),
+  });
+
+  try {
+    client.syncPeers(['p_0002']);
+    assert.equal(pcs.length, 1);
+    const pc = pcs[0];
+
+    // Initial recvonly offer from muted peer
+    await pc.onnegotiationneeded?.();
+    assert.equal(sentSignals.length, 1);
+    assert.equal(sentSignals[0].signal.kind, 'offer');
+
+    // Remote answers with a=inactive (both peers muted)
+    await client.handleSignal('p_0002', {
+      kind: 'answer',
+      sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=inactive\r\n',
+    });
+
+    // Simulate Chrome repeatedly firing negotiationneeded on recvonly vs inactive mismatch
+    for (let i = 0; i < 10; i++) {
+      await pc.onnegotiationneeded?.();
+    }
+    assert.equal(
+      sentSignals.length,
+      1,
+      'Muted peer must suppress idle renegotiation loop after a=inactive answer'
+    );
+
+    // Also suppress when a muted peer answers a remote recvonly offer with a=inactive
+    const sentB: Array<{ to: string; signal: RtcSignalPayload }> = [];
+    const pcsB: MockRTCPeerConnection[] = [];
+    const clientB = new VoiceMeshClient({
+      myParticipantId: 'p_0002',
+      sendSignal: (to, signal) => sentB.push({ to, signal }),
+      isSecureContext: true,
+      fetchIceServers: async () => [{ urls: 'stun:stun.l.google.com:19302' }],
+      createPeerConnection: (cfg) => {
+        const bPc = new MockRTCPeerConnection(cfg);
+        bPc.createAnswerHook = async () => ({
+          type: 'answer',
+          sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=inactive\r\n',
+        });
+        pcsB.push(bPc);
+        return bPc;
+      },
+    });
+    try {
+      clientB.syncPeers(['p_0001']);
+      await clientB.handleSignal('p_0001', {
+        kind: 'offer',
+        sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=recvonly\r\n',
+      });
+      const countAfterAnswer = sentB.length;
+      for (let i = 0; i < 10; i++) {
+        await pcsB[0].onnegotiationneeded?.();
+      }
+      assert.equal(
+        sentB.length,
+        countAfterAnswer,
+        'Muted answerer must suppress idle renegotiation loop after sending a=inactive answer'
+      );
+    } finally {
+      clientB.dispose();
+    }
+
+    // Enabling mic clears suppression so sendrecv offer goes through immediately
+    await client.toggleMic();
+    await pc.onnegotiationneeded?.();
+    assert.ok(
+      sentSignals.length >= 2 && sentSignals[sentSignals.length - 1].signal.kind === 'offer',
+      'Enabling mic must clear idle suppression and emit a fresh offer'
+    );
+
+    // Complete handshake back to 'stable', disable mic, then reconnectAllPeers on failed peer emits a fresh offer
+    await client.handleSignal('p_0002', {
+      kind: 'answer',
+      sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=recvonly\r\n',
+    });
+    await client.toggleMic();
+    pc.emitConnectionState('failed');
+    const beforeReconnect = sentSignals.length;
+    await client.reconnectAllPeers();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(pc.restartIceCalls, 1);
+    assert.ok(sentSignals.length > beforeReconnect);
+  } finally {
+    client.dispose();
+  }
+});
+
