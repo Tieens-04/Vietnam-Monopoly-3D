@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RotateCcw, Sparkles, Dices } from 'lucide-react';
+import type { GraphicsQualityTier } from '../game/types';
 import { CHARACTER_PERSONAS, type AvatarArchetypeId } from '../game/avatarLogic';
 import {
   getBuildingThemeMeta,
@@ -55,6 +56,7 @@ export interface ShopCosmeticPreview3DProps {
   onResetPreview?: () => void;
   archetype: AvatarArchetypeId;
   onArchetypeChange: (arch: AvatarArchetypeId) => void;
+  graphicsQualityTier?: GraphicsQualityTier;
 }
 
 const PREVIEW_OWNER_SWATCHES: readonly string[] = [
@@ -214,9 +216,11 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
   onResetPreview,
   archetype,
   onArchetypeChange,
+  graphicsQualityTier = 'medium',
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
+  const [contextRestoreSeq, setContextRestoreSeq] = useState(0);
 
   const [previewColor, setPreviewColor] = useState<string>(PREVIEW_OWNER_SWATCHES[0]);
   const [buildingLevel, setBuildingLevel] = useState<0 | 3 | 4>(4);
@@ -236,6 +240,7 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
     lastX: number;
     lastY: number;
     disposed: boolean;
+    contextLost: boolean;
     subjectCleanup: (() => void) | null;
     updateTick: ((dt: number, elapsed: number) => void) | null;
     burstTimeLeft: number;
@@ -258,15 +263,16 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
     }
   }, [slot]);
 
-  // 1. Initialize single reused WebGLRenderer + studio lighting once on mount
+  // 1. Initialize single reused WebGLRenderer + studio lighting once per tier/restore
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
+    const isLowQuality = graphicsQualityTier === 'low';
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: true,
+        antialias: !isLowQuality,
         alpha: true,
         powerPreference: 'default',
       });
@@ -277,7 +283,7 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
 
     const width = Math.max(200, container.clientWidth || 236);
     const height = Math.max(168, container.clientHeight || 184);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(isLowQuality ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -289,18 +295,21 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envRT = pmrem.fromScene(roomEnv, 0.04);
-    scene.environment = envRT.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
+    let envRT: THREE.WebGLRenderTarget | null = null;
+    if (!isLowQuality) {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      envRT = pmrem.fromScene(roomEnv, 0.04);
+      scene.environment = envRT.texture;
+      roomEnv.dispose();
+      pmrem.dispose();
+    }
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 40);
     camera.position.set(0, 1.5, 3.2);
     camera.lookAt(0, 0.4, 0);
 
-    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.88);
+    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, isLowQuality ? 1.15 : 0.88);
     scene.add(hemiLight);
 
     const keyLight = new THREE.DirectionalLight(0xfffbeb, 1.75);
@@ -349,6 +358,7 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
       lastX: 0,
       lastY: 0,
       disposed: false,
+      contextLost: false,
       subjectCleanup: null as (() => void) | null,
       updateTick: null as ((dt: number, elapsed: number) => void) | null,
       burstTimeLeft: 0,
@@ -357,9 +367,20 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
+      rtState.contextLost = true;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       setWebglUnavailable(true);
     };
+    const onContextRestored = () => {
+      rtState.contextLost = false;
+      setWebglUnavailable(false);
+      setContextRestoreSeq((n) => n + 1);
+    };
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
     const onPointerDown = (e: PointerEvent) => {
       rtState.dragging = true;
@@ -414,13 +435,17 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
     let rafId = 0;
     let lastTime = performance.now();
     let elapsed = 0;
+    const minFrameIntervalMs = isLowQuality ? 33.3 : 0;
 
     const frame = (now: number) => {
-      if (rtState.disposed) return;
+      if (rtState.disposed || rtState.contextLost) return;
       rafId = window.requestAnimationFrame(frame);
 
       if (document.hidden) {
         lastTime = now;
+        return;
+      }
+      if (minFrameIntervalMs > 0 && now - lastTime < minFrameIntervalMs) {
         return;
       }
 
@@ -445,8 +470,10 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
     return () => {
       rtState.disposed = true;
       window.cancelAnimationFrame(rafId);
+      rafId = 0;
       resizeObs?.disconnect();
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -460,14 +487,14 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
       discMat.dispose();
       rimRingGeo.dispose();
       rimRingMat.dispose();
-      envRT.dispose();
+      envRT?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentElement === container) {
         container.removeChild(renderer.domElement);
       }
       runtimeRef.current = null;
     };
-  }, []);
+  }, [graphicsQualityTier, contextRestoreSeq]);
 
   // 2. Trigger roll/flex burst animation when button clicked
   useEffect(() => {
@@ -594,7 +621,10 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
       );
       const suite = createOwnershipBuildingSuite(1.56, 2.2, 0, palette, 4, visualStyle);
       suite.setOwnerTint(previewColor, loadout.buildingTheme);
-      suite.setQualityOptions({ shadowsEnabled: false, clearcoatEnabled: true });
+      suite.setQualityOptions({
+        shadowsEnabled: false,
+        clearcoatEnabled: graphicsQualityTier !== 'low',
+      });
 
       // Center the building on the studio turntable (offset away from innerZ)
       suite.root.position.set(0, 0, -suite.innerZ);
@@ -852,7 +882,7 @@ export const ShopCosmeticPreview3D: React.FC<ShopCosmeticPreview3DProps> = ({
       rt.subjectCleanup?.();
       rt.subjectCleanup = null;
     };
-  }, [slot, loadout.diceSkin, loadout.vaultStyle, loadout.buildingTheme, loadout.tokenFinish, loadout.tokenTrail, loadout.flexVfx, archetype, previewColor, buildingLevel, regionStyle, vaultCash, cameraConfig]);
+  }, [slot, loadout.diceSkin, loadout.vaultStyle, loadout.buildingTheme, loadout.tokenFinish, loadout.tokenTrail, loadout.flexVfx, archetype, previewColor, buildingLevel, regionStyle, vaultCash, cameraConfig, graphicsQualityTier, contextRestoreSeq]);
 
   const showOwnerSwatches =
     slot === 'buildingTheme' ||

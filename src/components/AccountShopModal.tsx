@@ -32,6 +32,7 @@ import {
   type CosmeticSlot,
   type PlayerCosmeticLoadout,
 } from '../game/cosmetics';
+import type { GraphicsQualityTier } from '../game/types';
 import type { useAccountSession } from '../utils/accountClient';
 import { PlayerAvatar3D } from './PlayerAvatar3D';
 import {
@@ -44,6 +45,7 @@ export interface AccountShopModalProps {
   accountSession: ReturnType<typeof useAccountSession>;
   initialTab?: 'account' | 'shop';
   isMatchLocked?: boolean;
+  graphicsQualityTier?: GraphicsQualityTier;
   onClose: () => void;
 }
 
@@ -98,6 +100,7 @@ export const AccountShopModal: React.FC<AccountShopModalProps> = ({
   accountSession,
   initialTab = 'shop',
   isMatchLocked = false,
+  graphicsQualityTier = 'medium',
   onClose,
 }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -661,6 +664,7 @@ export const AccountShopModal: React.FC<AccountShopModalProps> = ({
                   }
                   archetype={previewArchetype}
                   onArchetypeChange={setPreviewArchetype}
+                  graphicsQualityTier={graphicsQualityTier}
                 />
               )}
 

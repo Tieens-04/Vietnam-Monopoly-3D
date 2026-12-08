@@ -5786,9 +5786,10 @@ export default function App() {
         currencyStyle={currencyStyle}
         graphicsQualityTier={effectiveQualityTier}
         isBoardOccluded={
-          viewScreenState !== 'playing' &&
-          viewScreenState !== 'gameover' &&
-          !(isOnlineMatch && viewScreenState === 'paused')
+          (viewScreenState !== 'playing' &&
+            viewScreenState !== 'gameover' &&
+            !(isOnlineMatch && viewScreenState === 'paused')) ||
+          accountShopModalTab !== null
         }
         isPaused={viewScreenState === 'paused' && !isOnlineMatch}
         speedMultiplier={speedMultiplier}
@@ -6354,6 +6355,7 @@ export default function App() {
           accountSession={accountSession}
           initialTab={accountShopModalTab}
           isMatchLocked={isOnlineMatch && online.roomSnapshot?.status === 'playing'}
+          graphicsQualityTier={effectiveQualityTier}
           onClose={() => setAccountShopModalTab(null)}
         />
       )}
