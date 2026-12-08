@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {
+  getDiceSkinMeta,
   resolveBuildingVisualStyle,
   type BuildingThemeId,
   type BuildingVisualStyle,
@@ -15,7 +16,7 @@ import {
   createTokenFinishPedestalGroup,
   type NightLightingPalette,
 } from './models';
-import { createDiceFaceMaterials } from './textures';
+import { applyDiceMaterialQuality, createDiceFaceMaterials } from './textures';
 import { createVaultPreviewDiorama } from './treasurySystem';
 
 function installMinimalCanvasDomStub(): () => void {
@@ -234,6 +235,74 @@ test('createDiceFaceMaterials creates <=256px textures across all 6 DiceSkinIds'
         m.bumpMap?.dispose();
         m.dispose();
       }
+    }
+  } finally {
+    restore();
+  }
+});
+
+test('applyDiceMaterialQuality clamps glare in Low/Medium modes and preserves specular richness in High across all 6 DiceSkinIds', () => {
+  const restore = installMinimalCanvasDomStub();
+  try {
+    const skins: DiceSkinId[] = [
+      'classic',
+      'ivory_royal',
+      'imperial_jade',
+      'neon_crystal',
+      'obsidian_fire',
+      'gold_9999',
+    ];
+    for (const skin of skins) {
+      const meta = getDiceSkinMeta(skin);
+      const mats = createDiceFaceMaterials(DICE_BOX_FACE_VALUES, 4, skin, {
+        clearcoatEnabled: false,
+        envMapEnabled: false,
+      });
+
+      // Low tier: clearcoat off, matte roughness, clamped metalness & specularIntensity
+      for (const m of mats) {
+        assert.equal(m.clearcoat, 0, `${skin} low: clearcoat should be 0`);
+        assert.ok(m.roughness >= 0.54, `${skin} low: roughness ${m.roughness} < 0.54`);
+        assert.ok(m.metalness <= 0.22, `${skin} low: metalness ${m.metalness} > 0.22`);
+        assert.ok(
+          m.specularIntensity <= 0.35,
+          `${skin} low: specularIntensity ${m.specularIntensity} > 0.35`
+        );
+      }
+
+      // Medium tier: clearcoat off, environment map enabled (no shader recompile)
+      const versionsBeforeMedium = mats.map((m) => m.version);
+      applyDiceMaterialQuality(mats, skin, {
+        clearcoatEnabled: false,
+        envMapEnabled: true,
+      });
+      mats.forEach((m, idx) => {
+        assert.equal(m.clearcoat, 0, `${skin} medium: clearcoat should be 0`);
+        assert.ok(m.roughness >= 0.4, `${skin} medium: roughness ${m.roughness} < 0.4`);
+        assert.equal(m.version, versionsBeforeMedium[idx], `${skin} medium: version should not bump`);
+      });
+
+      // High tier: clearcoat enabled (toggled from 0 -> >0 increments material.version), metalness restored
+      const versionsBeforeHigh = mats.map((m) => m.version);
+      applyDiceMaterialQuality(mats, skin, {
+        clearcoatEnabled: true,
+        envMapEnabled: true,
+      });
+      mats.forEach((m, idx) => {
+        assert.equal(m.clearcoat, meta.clearcoat, `${skin} high: clearcoat mismatch`);
+        assert.ok(
+          m.clearcoatRoughness >= 0.18,
+          `${skin} high: clearcoatRoughness ${m.clearcoatRoughness} < 0.18`
+        );
+        assert.equal(m.metalness, meta.metalness, `${skin} high: metalness mismatch`);
+        assert.ok(
+          m.version > versionsBeforeHigh[idx],
+          `${skin} high: version should increment on clearcoat toggle`
+        );
+        m.map?.dispose();
+        m.bumpMap?.dispose();
+        m.dispose();
+      });
     }
   } finally {
     restore();

@@ -59,7 +59,7 @@ export interface CameraDirector {
   isUserDragging: () => boolean;
   onUserOrbitStart: (cameraPos?: THREE.Vector3, controlsTarget?: THREE.Vector3) => void;
   onUserOrbitEnd: () => void;
-  onTurnChanged: (nextTurnCount: number) => void;
+  onTurnChanged: (nextTurnCount: number, allowAutoRecover?: boolean) => void;
   onDiceRollStarted: () => void;
   onCinematicToggled: (enabled: boolean) => void;
   requestResetOverview: (cameraPos?: THREE.Vector3, controlsTarget?: THREE.Vector3) => void;
@@ -172,6 +172,7 @@ export function createCameraDirector(): CameraDirector {
   let wasFollowingHop = false;
   let postHopHoldRemainingSec = 0;
   let victoryOrbitSec = 0;
+  let lastAllowDynamicShots = true;
 
   let shakeRemainingSec = 0;
   let shakeElapsedSec = 0;
@@ -250,9 +251,13 @@ export function createCameraDirector(): CameraDirector {
     userDragging = false;
   };
 
-  const onTurnChanged = (_nextTurnCount: number): void => {
-    // Only recover from manual orbit at a turn boundary if the user isn't actively holding the pointer
-    if (!userDragging) {
+  const onTurnChanged = (
+    _nextTurnCount: number,
+    allowAutoRecover?: boolean
+  ): void => {
+    // Only recover from manual orbit at a turn boundary when dynamic shots are active and user isn't dragging
+    const shouldRecover = allowAutoRecover ?? lastAllowDynamicShots;
+    if (!userDragging && shouldRecover) {
       userManualOverride = false;
     }
     holdOverviewAfterReset = false;
@@ -272,6 +277,7 @@ export function createCameraDirector(): CameraDirector {
     userManualOverride = false;
     holdOverviewAfterReset = false;
     if (!enabled) {
+      lastAllowDynamicShots = false;
       resettingToOverview = true;
       landmarkHeroRemainingSec = 0;
       specialEventRemainingSec = 0;
@@ -410,6 +416,10 @@ export function createCameraDirector(): CameraDirector {
     // Remove the previous frame's micro-shake before evaluating lerp or manual override so zero drift accrues
     stripAppliedShake(cameraPos, controlsTarget);
 
+    const allowDynamicShots =
+      cinematicEnabled && qualityTier !== 'low' && !reducedMotion;
+    lastAllowDynamicShots = allowDynamicShots;
+
     if (userManualOverride) {
       shakeRemainingSec = 0;
       shakeAmplitude = 0;
@@ -443,8 +453,6 @@ export function createCameraDirector(): CameraDirector {
     }
 
     const viewportScale = computeCameraViewportScale(viewportWidth, viewportHeight);
-    const allowDynamicShots =
-      cinematicEnabled && qualityTier !== 'low' && !reducedMotion;
 
     if (activeHop !== null) {
       wasFollowingHop = true;
