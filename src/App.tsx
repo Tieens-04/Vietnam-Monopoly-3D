@@ -142,6 +142,13 @@ import type {
   TilePingIntent,
 } from './game/onlineTypes';
 import {
+  buildCollectFromAllDebtQueue,
+  classifyTileLandingOutcome,
+  resolvePhaseTimeoutDefaultDecision,
+} from './game/matchTurnEngine';
+import { useGlobalBoardHotkeys } from './hooks/useGlobalBoardHotkeys';
+import { readPrefersReducedMotion } from './three/animationDirector';
+import {
   loadSavedCinematicCameraPref,
   saveCinematicCameraPref,
 } from './three/cameraDirector';
@@ -670,7 +677,9 @@ export default function App() {
             event.fromPlayerId,
             event.targetPlayerId
           );
-          soundEngine.playBoardTauntLaunchSfx(event.tauntKind);
+          if (!readPrefersReducedMotion()) {
+            soundEngine.playBoardTauntLaunchSfx(event.tauntKind);
+          }
         } else {
           soundEngine.playBoardTauntSfx(event.tauntKind);
         }
@@ -2474,49 +2483,52 @@ export default function App() {
       const player = currPlayers.find((p) => p.id === playerId);
       if (!player || !tile) return;
 
-      if (tile.kind === TileKind.START) {
-        completeTurnAfterAction(player);
-        return;
-      }
+      const outcome = classifyTileLandingOutcome({
+        tile,
+        player,
+        players: currPlayers,
+        properties: currProps,
+        matchMode: matchModeRef.current,
+        boardModifiers: boardModifiersRef.current,
+      });
 
-      if (tile.kind === TileKind.LOST_ISLAND) {
-        soundEngine.playJailAlert();
-        setSelectedTileIndex(null);
-        setLandingCueText('🏝️ Dạt vào Đảo Hoang! (Bị kẹt tại đảo)');
-        const okBeat = await waitGameBeat(700, epoch);
-        setLandingCueText(null);
-        if (!okBeat) return;
+      switch (outcome.kind) {
+        case 'END_TURN':
+          completeTurnAfterAction(player);
+          return;
 
-        const nextPlayers = commitPlayers((prev) =>
-          prev.map((p) =>
-            p.id === playerId
-              ? {
-                  ...p,
-                  position: LOST_ISLAND_TILE_INDEX,
-                  inJail: true,
-                  jailTurns: 0,
-                  doublesStreak: 0,
-                  pendingWorldTour: false,
-                }
-              : p
-          )
-        );
-        addLog(
-          `🏝️ ${player.name} dạt vào Đảo Hoang — mắc kẹt tại đảo (đổ đôi, dùng Thẻ Thoát Đảo hoặc nộp ${formatBusinessTourCompact(JAIL_FINE)} để rời đảo)!`,
-          player.color,
-          'negative'
-        );
-        completeTurnAfterAction(nextPlayers.find((p) => p.id === playerId));
-        return;
-      }
+        case 'LOST_ISLAND': {
+          soundEngine.playJailAlert();
+          setSelectedTileIndex(null);
+          setLandingCueText('🏝️ Dạt vào Đảo Hoang! (Bị kẹt tại đảo)');
+          const okBeat = await waitGameBeat(700, epoch);
+          setLandingCueText(null);
+          if (!okBeat) return;
 
-      if (tile.kind === TileKind.WORLD_CHAMPIONSHIPS) {
-        const ownsCity = Object.values(currProps).some(
-          (pr) =>
-            pr.ownerId === player.id &&
-            BOARD_TILES[pr.tileIndex]?.kind === TileKind.PROPERTY
-        );
-        if (ownsCity) {
+          const nextPlayers = commitPlayers((prev) =>
+            prev.map((p) =>
+              p.id === playerId
+                ? {
+                    ...p,
+                    position: LOST_ISLAND_TILE_INDEX,
+                    inJail: true,
+                    jailTurns: 0,
+                    doublesStreak: 0,
+                    pendingWorldTour: false,
+                  }
+                : p
+            )
+          );
+          addLog(
+            `🏝️ ${player.name} dạt vào Đảo Hoang — mắc kẹt tại đảo (đổ đôi, dùng Thẻ Thoát Đảo hoặc nộp ${formatBusinessTourCompact(JAIL_FINE)} để rời đảo)!`,
+            player.color,
+            'negative'
+          );
+          completeTurnAfterAction(nextPlayers.find((p) => p.id === playerId));
+          return;
+        }
+
+        case 'CHAMPIONSHIP_SELECT': {
           addLog(
             `🏆 ${player.name} dừng tại ${tile.name} — đăng cai Cúp Quốc Gia miễn phí (0K) để nhân tiền thuê!`,
             player.color,
@@ -2532,78 +2544,75 @@ export default function App() {
           commitTurnPhase('CHAMPIONSHIP_SELECTION');
           return;
         }
-        addLog(
-          `${player.name} dừng tại ${tile.name} (cần sở hữu ít nhất 1 Thành phố để đăng cai Cúp Quốc Gia).`,
-          player.color
-        );
-        completeTurnAfterAction(player);
-        return;
-      }
 
-      if (tile.kind === TileKind.WORLD_TOUR) {
-        soundEngine.playCardDraw();
-        setSelectedTileIndex(null);
-        setLandingCueText('✈️ Đặt vé Du Lịch Xuyên Việt — Kích hoạt từ lượt tới!');
-        const okBeat = await waitGameBeat(700, epoch);
-        setLandingCueText(null);
-        if (!okBeat) return;
+        case 'CHAMPIONSHIP_NO_CITY':
+          addLog(
+            `${player.name} dừng tại ${tile.name} (cần sở hữu ít nhất 1 Thành phố để đăng cai Cúp Quốc Gia).`,
+            player.color
+          );
+          completeTurnAfterAction(player);
+          return;
 
-        const nextPlayers = commitPlayers((prev) =>
-          prev.map((p) => (p.id === playerId ? { ...p, pendingWorldTour: true } : p))
-        );
-        addLog(
-          `✈️ ${player.name} dừng tại ${tile.name} — nhận vé bay vào đầu lượt tiếp theo (phí ${formatBusinessTourCompact(WORLD_TOUR_FEE)})!`,
-          player.color,
-          'highlight'
-        );
-        completeTurnAfterAction(nextPlayers.find((p) => p.id === playerId));
-        return;
-      }
+        case 'WORLD_TOUR_READY': {
+          soundEngine.playCardDraw();
+          setSelectedTileIndex(null);
+          setLandingCueText('✈️ Đặt vé Du Lịch Xuyên Việt — Kích hoạt từ lượt tới!');
+          const okBeat = await waitGameBeat(700, epoch);
+          setLandingCueText(null);
+          if (!okBeat) return;
 
-      if (tile.kind === TileKind.TAX) {
-        const tax = calculateTaxAmount(player.id, currProps);
-        if (tax <= 0) {
+          const nextPlayers = commitPlayers((prev) =>
+            prev.map((p) => (p.id === playerId ? { ...p, pendingWorldTour: true } : p))
+          );
+          addLog(
+            `✈️ ${player.name} dừng tại ${tile.name} — nhận vé bay vào đầu lượt tiếp theo (phí ${formatBusinessTourCompact(WORLD_TOUR_FEE)})!`,
+            player.color,
+            'highlight'
+          );
+          completeTurnAfterAction(nextPlayers.find((p) => p.id === playerId));
+          return;
+        }
+
+        case 'TAX_EXEMPT':
           addLog(
             `${player.name} dừng tại ${tile.name} nhưng chưa có bất động sản nào — miễn thuế (0K).`,
             player.color
           );
           completeTurnAfterAction(player);
           return;
-        }
-        setSelectedTileIndex(null);
-        setLandingCueText(
-          `💸 ${tile.name}: 10% BĐS (-${formatBusinessTourCompact(tax)})`
-        );
-        const okBeat = await waitGameBeat(680, epoch);
-        setLandingCueText(null);
-        if (!okBeat) return;
-        applyPaymentOrDebt(player.id, tax, null, `${tile.name} (10% BĐS)`);
-        return;
-      }
 
-      if (isPurchasableTile(tile)) {
-        const prop = currProps[tileIndex];
-        if (!prop || prop.ownerId === null) {
-          const basePrice = tile.price || 0;
-          if (player.cash < basePrice) {
-            setSelectedTileIndex(null);
-            setLandingCueText(
-              `🏙️ ${tile.name} (${formatBusinessTourCompact(basePrice)}) — Không đủ tiền mua!`
-            );
-            const okBeat = await waitGameBeat(1050, epoch);
-            setLandingCueText(null);
-            if (!okBeat) return;
-            addLog(
-              `${player.name} dừng tại ${tile.name} (${formatBusinessTourCompact(basePrice)}) nhưng không đủ tiền mặt để mua.`,
-              player.color
-            );
-            completeTurnAfterAction(player);
-            return;
-          }
-
+        case 'TAX_PAY': {
           setSelectedTileIndex(null);
           setLandingCueText(
-            `🏙️ ${tile.name} — Đất trống (${formatBusinessTourCompact(basePrice)})`
+            `💸 ${tile.name}: 10% BĐS (-${formatBusinessTourCompact(outcome.amount)})`
+          );
+          const okBeat = await waitGameBeat(680, epoch);
+          setLandingCueText(null);
+          if (!okBeat) return;
+          applyPaymentOrDebt(player.id, outcome.amount, null, `${tile.name} (10% BĐS)`);
+          return;
+        }
+
+        case 'BUY_UNAFFORDABLE': {
+          setSelectedTileIndex(null);
+          setLandingCueText(
+            `🏙️ ${tile.name} (${formatBusinessTourCompact(outcome.price)}) — Không đủ tiền mua!`
+          );
+          const okBeat = await waitGameBeat(1050, epoch);
+          setLandingCueText(null);
+          if (!okBeat) return;
+          addLog(
+            `${player.name} dừng tại ${tile.name} (${formatBusinessTourCompact(outcome.price)}) nhưng không đủ tiền mặt để mua.`,
+            player.color
+          );
+          completeTurnAfterAction(player);
+          return;
+        }
+
+        case 'BUY_OPPORTUNITY': {
+          setSelectedTileIndex(null);
+          setLandingCueText(
+            `🏙️ ${tile.name} — Đất trống (${formatBusinessTourCompact(outcome.price)})`
           );
           const okBeat = await waitGameBeat(740, epoch);
           setLandingCueText(null);
@@ -2613,51 +2622,41 @@ export default function App() {
           return;
         }
 
-        if (prop.ownerId === player.id) {
-          const upgradeCheck = canUpgradeProperty(player, tileIndex, currProps, {
-            isOnTileLanding: true,
-          });
-          if (upgradeCheck.allowed) {
-            addLog(
-              `${player.name} quay lại đô thị sở hữu ${tile.name} — mở quyền nâng cấp công trình!`,
-              player.color,
-              'highlight'
-            );
-            setSelectedTileIndex(null);
-            setLandingCueText(`🏗️ Ghé thăm ${tile.name} — Nâng cấp đô thị!`);
-            const okBeat = await waitGameBeat(740, epoch);
-            setLandingCueText(null);
-            if (!okBeat) return;
-            ensureTurnClockFloor(18);
-            commitTurnPhase('UPGRADE_DECISION');
-            return;
-          }
+        case 'OWN_UPGRADE': {
           addLog(
-            tile.kind === TileKind.RESORT
+            `${player.name} quay lại đô thị sở hữu ${tile.name} — mở quyền nâng cấp công trình!`,
+            player.color,
+            'highlight'
+          );
+          setSelectedTileIndex(null);
+          setLandingCueText(`🏗️ Ghé thăm ${tile.name} — Nâng cấp đô thị!`);
+          const okBeat = await waitGameBeat(740, epoch);
+          setLandingCueText(null);
+          if (!okBeat) return;
+          ensureTurnClockFloor(18);
+          commitTurnPhase('UPGRADE_DECISION');
+          return;
+        }
+
+        case 'OWN_NO_UPGRADE':
+          addLog(
+            outcome.isResort
               ? `${player.name} dừng nghỉ dưỡng tại khu du lịch sở hữu ${tile.name}.`
               : `${player.name} dừng tại đô thị sở hữu ${tile.name}.`,
             player.color
           );
           completeTurnAfterAction(player);
           return;
-        }
 
-        const owner = currPlayers.find((p) => p.id === prop.ownerId && !p.bankrupt);
-        if (!owner) {
-          completeTurnAfterAction(player);
-          return;
-        }
-
-        if (matchModeRef.current === 'TEAMS_2V2' && areTeammates(player, owner)) {
+        case 'TEAMMATE_SAFE':
           addLog(
-            `🤝 ${player.name} ghé thăm ${tile.name} của đồng đội ${owner.name} — miễn tiền thuê & không mua đứt.`,
+            `🤝 ${player.name} ghé thăm ${tile.name} của đồng đội ${outcome.owner.name} — miễn tiền thuê & không mua đứt.`,
             player.color
           );
           completeTurnAfterAction(player);
           return;
-        }
 
-        if ((boardModifiersRef.current.outageTileIndices ?? []).includes(tileIndex)) {
+        case 'OPPONENT_OUTAGE': {
           setSelectedTileIndex(null);
           setLandingCueText(
             `⚡ ${tile.name} đang mất điện — Miễn tiền thuê (0K)!`
@@ -2666,26 +2665,15 @@ export default function App() {
           setLandingCueText(null);
           if (!okBeat) return;
 
-          const nextMods = commitBoardModifiers((prev) =>
-            clearTileOutage(prev, tileIndex)
-          );
+          commitBoardModifiers(() => outcome.nextModifiers);
           setLastRentPaid(0);
           addLog(
-            `⚡ ${tile.name} của ${owner.name} đang mất điện — ${player.name} được miễn tiền thuê (0K) và điện lưới phục hồi sau lượt này!`,
+            `⚡ ${tile.name} của ${outcome.owner.name} đang mất điện — ${player.name} được miễn tiền thuê (0K) và điện lưới phục hồi sau lượt này!`,
             player.color,
             'positive'
           );
 
-          if (
-            canBuyoutProperty(
-              player,
-              tileIndex,
-              currProps,
-              nextMods,
-              currPlayers,
-              matchModeRef.current
-            ).allowed
-          ) {
+          if (outcome.canOfferBuyout) {
             ensureTurnClockFloor(18);
             commitTurnPhase('BUYOUT_DECISION');
             return;
@@ -2694,51 +2682,42 @@ export default function App() {
           return;
         }
 
-        const rent = calculateRent(
-          tileIndex,
-          currProps,
-          boardModifiersRef.current,
-          currPlayers,
-          matchModeRef.current,
-          player.id
-        );
-        setLastRentPaid(rent);
+        case 'OPPONENT_RENT': {
+          setLastRentPaid(outcome.rent);
+          setSelectedTileIndex(null);
+          setLandingCueText(
+            `🏨 Đất của ${outcome.owner.name}: ${tile.name} (-${formatBusinessTourCompact(outcome.rent)})`
+          );
+          const okBeat = await waitGameBeat(740, epoch);
+          setLandingCueText(null);
+          if (!okBeat) return;
 
-        setSelectedTileIndex(null);
-        setLandingCueText(
-          `🏨 Đất của ${owner.name}: ${tile.name} (-${formatBusinessTourCompact(rent)})`
-        );
-        const okBeat = await waitGameBeat(740, epoch);
-        setLandingCueText(null);
-        if (!okBeat) return;
+          applyPaymentOrDebt(player.id, outcome.rent, outcome.owner.id, tile.name, {
+            originTileIndex: tileIndex,
+          });
+          return;
+        }
 
-        applyPaymentOrDebt(player.id, rent, owner.id, tile.name, {
-          originTileIndex: tileIndex,
-        });
-        return;
+        case 'CHANCE_CARD': {
+          setSelectedTileIndex(null);
+          setLandingCueText('🍀 Ô Cơ Hội — Đang rút thẻ sự kiện...');
+          const okBeat = await waitGameBeat(850, epoch);
+          setLandingCueText(null);
+          if (!okBeat) return;
+
+          const card = drawNextCard();
+          soundEngine.playCardDraw();
+          addLog(
+            `${player.name} rút thẻ ${tile.name}: "${card.title}"`,
+            player.color,
+            'highlight'
+          );
+          commitDrawnCard(card);
+          ensureTurnClockFloor(18);
+          commitTurnPhase('CARD_REVEAL');
+          return;
+        }
       }
-
-      if (tile.kind === TileKind.CHANCE) {
-        setSelectedTileIndex(null);
-        setLandingCueText('🍀 Ô Cơ Hội — Đang rút thẻ sự kiện...');
-        const okBeat = await waitGameBeat(850, epoch);
-        setLandingCueText(null);
-        if (!okBeat) return;
-
-        const card = drawNextCard();
-        soundEngine.playCardDraw();
-        addLog(
-          `${player.name} rút thẻ ${tile.name}: "${card.title}"`,
-          player.color,
-          'highlight'
-        );
-        commitDrawnCard(card);
-        ensureTurnClockFloor(18);
-        commitTurnPhase('CARD_REVEAL');
-        return;
-      }
-
-      completeTurnAfterAction(player);
     },
     [
       addLog,
@@ -3864,31 +3843,29 @@ export default function App() {
     } else if (eff.type === 'PAY_CASH') {
       applyPaymentOrDebt(player.id, eff.amount, null, card.title);
     } else if (eff.type === 'COLLECT_FROM_ALL') {
-      let collected = 0;
-      const debtQueue: PendingDebt[] = [];
       const currProps = propertiesRef.current;
-      const bankruptedNames: string[] = [];
+      const plan = buildCollectFromAllDebtQueue({
+        collector: player,
+        players: playersRef.current,
+        properties: currProps,
+        matchMode: matchModeRef.current,
+        amountEach: eff.amountEach,
+        reason: card.title,
+      });
+      const deductionById = new Map(
+        plan.immediateDeductions.map((d) => [d.playerId, d.amount])
+      );
+      const bankruptById = new Map(
+        plan.instantBankrupts.map((b) => [b.playerId, b.leftoverCash])
+      );
 
-      const updatedPlayers = playersRef.current.map((opp) => {
-        if (opp.id === player.id || opp.bankrupt) return opp;
-        if (matchModeRef.current === 'TEAMS_2V2' && areTeammates(player, opp)) {
-          return opp;
+      const finalPlayers = playersRef.current.map((p) => {
+        if (p.id === player.id) {
+          return { ...p, cash: p.cash + plan.totalCollected };
         }
-        if (opp.cash >= eff.amountEach) {
-          collected += eff.amountEach;
-          return { ...opp, cash: opp.cash - eff.amountEach };
-        }
-        const ownedCount = Object.values(currProps).filter(
-          (pr) => pr.ownerId === opp.id
-        ).length;
-        if (ownedCount === 0) {
-          const leftover = Math.max(0, opp.cash);
-          collected += leftover;
-          bankruptedNames.push(
-            `💸 ${opp.name} không đủ ${formatBusinessTourCompact(eff.amountEach)} (${card.title}) và không còn BĐS — tự động phá sản (nộp ${formatBusinessTourCompact(leftover)})!`
-          );
+        if (bankruptById.has(p.id)) {
           return {
-            ...opp,
+            ...p,
             cash: 0,
             bankrupt: true,
             inJail: false,
@@ -3897,27 +3874,25 @@ export default function App() {
             pendingWorldTour: false,
           };
         }
-        debtQueue.push({
-          amount: eff.amountEach,
-          creditorId: player.id,
-          debtorId: opp.id,
-          reason: card.title,
-        });
-        return opp;
+        const paid = deductionById.get(p.id);
+        return paid !== undefined ? { ...p, cash: p.cash - paid } : p;
       });
-
-      const finalPlayers = updatedPlayers.map((p) =>
-        p.id === player.id ? { ...p, cash: p.cash + collected } : p
-      );
       commitPlayers(finalPlayers);
-      for (const msg of bankruptedNames) {
-        addLog(msg, player.color, 'negative');
+      for (const b of plan.instantBankrupts) {
+        const opp = playersRef.current.find((p) => p.id === b.playerId);
+        if (opp) {
+          addLog(
+            `💸 ${opp.name} không đủ ${formatBusinessTourCompact(eff.amountEach)} (${card.title}) và không còn BĐS — tự động phá sản (nộp ${formatBusinessTourCompact(b.leftoverCash)})!`,
+            player.color,
+            'negative'
+          );
+        }
       }
-      if (collected > 0) {
+      if (plan.totalCollected > 0) {
         soundEngine.playCashGain();
       }
       addLog(
-        `${player.name} nhận quà mừng tổng cộng +${formatBusinessTourCompact(collected)} từ các đối thủ!`,
+        `${player.name} nhận quà mừng tổng cộng +${formatBusinessTourCompact(plan.totalCollected)} từ các đối thủ!`,
         player.color,
         'positive'
       );
@@ -3926,6 +3901,7 @@ export default function App() {
         return;
       }
 
+      const debtQueue = [...plan.debtQueue];
       if (debtQueue.length > 0) {
         const firstDebt = debtQueue.shift()!;
         const debtorIdx = finalPlayers.findIndex((p) => p.id === firstDebt.debtorId);
@@ -4842,60 +4818,76 @@ export default function App() {
       );
     };
 
-    if (turnPhase === 'AWAIT_ROLL') {
-      setShowAssetsModal(false);
-      resetTurnClock(15);
-      void handleRollDice('NORMAL');
-    } else if (turnPhase === 'REROLL_DECISION') {
-      setShowAssetsModal(false);
-      const isThirdDouble =
-        !current.inJail &&
-        Boolean(lastDiceRef.current) &&
-        lastDiceRef.current![0] === lastDiceRef.current![1] &&
-        current.doublesStreak >= 2;
-      clearStreakOnTimeout();
-      resetTurnClock(15);
-      void handleConfirmRollMove(true, isThirdDouble);
-    } else if (turnPhase === 'BUY_DECISION') {
-      clearStreakOnTimeout();
-      handleSkipBuy();
-    } else if (turnPhase === 'UPGRADE_DECISION') {
-      clearStreakOnTimeout();
-      handleSkipOnTileUpgrade();
-    } else if (turnPhase === 'BUYOUT_DECISION') {
-      clearStreakOnTimeout();
-      handleSkipBuyout();
-    } else if (turnPhase === 'CHAMPIONSHIP_SELECTION') {
-      clearStreakOnTimeout();
-      handleSkipChampionship();
-    } else if (turnPhase === 'WORLD_TOUR') {
-      clearStreakOnTimeout();
-      resetTurnClock(15);
-      handleSkipWorldTour();
-    } else if (turnPhase === 'CARD_REVEAL') {
-      clearStreakOnTimeout();
-      resetTurnClock(15);
-      void handleConfirmCard();
-    } else if (turnPhase === 'CARD_TARGET_SELECTION') {
-      clearStreakOnTimeout();
-      handleSkipTacticalCard();
-    } else if (turnPhase === 'DEBT_RESOLUTION') {
-      if (!pendingDebt) return;
-      clearStreakOnTimeout();
-      const cashNeeded = Math.max(0, pendingDebt.amount - Math.max(0, current.cash));
-      const plan = computeOptimalAutoSale(
-        current.id,
-        cashNeeded,
-        propertiesRef.current,
-        boardModifiersRef.current,
-        playersRef.current,
-        matchModeRef.current
-      );
-      if (!plan.sufficient) {
-        handleDeclareBankruptcy();
-      } else {
+    const decision = resolvePhaseTimeoutDefaultDecision(turnPhase);
+    if (!decision) return;
+
+    switch (decision) {
+      case 'ROLL_DICE':
+        setShowAssetsModal(false);
         resetTurnClock(15);
-        handleExecuteDebtSaleAndPay(plan.tileIndicesToSell);
+        void handleRollDice('NORMAL');
+        break;
+      case 'CONFIRM_ROLL_MOVE': {
+        setShowAssetsModal(false);
+        const isThirdDouble =
+          !current.inJail &&
+          Boolean(lastDiceRef.current) &&
+          lastDiceRef.current![0] === lastDiceRef.current![1] &&
+          current.doublesStreak >= 2;
+        clearStreakOnTimeout();
+        resetTurnClock(15);
+        void handleConfirmRollMove(true, isThirdDouble);
+        break;
+      }
+      case 'SKIP_BUY':
+        clearStreakOnTimeout();
+        handleSkipBuy();
+        break;
+      case 'SKIP_UPGRADE':
+        clearStreakOnTimeout();
+        handleSkipOnTileUpgrade();
+        break;
+      case 'SKIP_BUYOUT':
+        clearStreakOnTimeout();
+        handleSkipBuyout();
+        break;
+      case 'SKIP_CHAMPIONSHIP':
+        clearStreakOnTimeout();
+        handleSkipChampionship();
+        break;
+      case 'SKIP_WORLD_TOUR':
+        clearStreakOnTimeout();
+        resetTurnClock(15);
+        handleSkipWorldTour();
+        break;
+      case 'CONFIRM_CARD':
+        clearStreakOnTimeout();
+        resetTurnClock(15);
+        void handleConfirmCard();
+        break;
+      case 'SKIP_TACTICAL_CARD':
+        clearStreakOnTimeout();
+        handleSkipTacticalCard();
+        break;
+      case 'AUTO_RESOLVE_DEBT': {
+        if (!pendingDebt) return;
+        clearStreakOnTimeout();
+        const cashNeeded = Math.max(0, pendingDebt.amount - Math.max(0, current.cash));
+        const plan = computeOptimalAutoSale(
+          current.id,
+          cashNeeded,
+          propertiesRef.current,
+          boardModifiersRef.current,
+          playersRef.current,
+          matchModeRef.current
+        );
+        if (!plan.sufficient) {
+          handleDeclareBankruptcy();
+        } else {
+          resetTurnClock(15);
+          handleExecuteDebtSaleAndPay(plan.tileIndicesToSell);
+        }
+        break;
       }
     }
   }, [
@@ -4921,155 +4913,36 @@ export default function App() {
   /* ==========================================
    * KEYBOARD SHORTCUTS & INPUT HYGIENE
    * ========================================== */
-  useEffect(() => {
-    const isInteractiveTarget = (target: EventTarget | null): boolean =>
-      target instanceof HTMLElement &&
-      Boolean(
-        target.closest(
-          'button, a, select, input, textarea, [role="tab"], [role="button"], [contenteditable="true"]'
-        )
-      );
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Escape') {
-        if (showRulebookModal) {
-          e.preventDefault();
-          setShowRulebookModal(false);
-          return;
-        }
-        if (openActionMenu !== 'none') {
-          e.preventDefault();
-          setOpenActionMenu('none');
-          return;
-        }
-        if (effectiveOpenTauntTargetPlayerId !== null) {
-          e.preventDefault();
-          setOpenTauntTargetPlayerId(null);
-          return;
-        }
-        if (viewScreenState === 'title') {
-          return;
-        }
-        if (isOnlineMatchRef.current && onlinePauseOpenRef.current) {
-          e.preventDefault();
-          setOnlinePauseOpen(false);
-          return;
-        }
-        if (selectedTileIndex !== null) {
-          e.preventDefault();
-          setSelectedTileIndex(null);
-          return;
-        }
-        if (showAssetsModal && !viewPendingDebt) {
-          e.preventDefault();
-          setShowAssetsModal(false);
-          return;
-        }
-        if (viewScreenState === 'gameover') {
-          return;
-        }
-        e.preventDefault();
-        if (isOnlineMatchRef.current) {
-          setOnlinePauseOpen((prev) => !prev);
-          return;
-        }
-        if (screenStateRef.current === 'playing') {
-          commitScreenState('paused');
-        } else if (screenStateRef.current === 'paused') {
-          commitScreenState('playing');
-        }
-        return;
-      }
-
-      if (showRulebookModal || viewScreenState === 'title') {
-        return;
-      }
-
-      if (isInteractiveTarget(e.target)) {
-        return;
-      }
-
-      if (e.code === 'KeyP') {
-        if (viewScreenState === 'gameover') return;
-        if (isOnlineMatchRef.current && onlinePauseOpenRef.current) {
-          setOnlinePauseOpen(false);
-          return;
-        }
-        if (selectedTileIndex !== null) {
-          setSelectedTileIndex(null);
-          return;
-        }
-        if (showAssetsModal && !viewPendingDebt) {
-          setShowAssetsModal(false);
-          return;
-        }
-        if (isOnlineMatchRef.current) {
-          setOnlinePauseOpen((prev) => !prev);
-          return;
-        }
-        if (screenStateRef.current === 'playing') {
-          commitScreenState('paused');
-        } else if (screenStateRef.current === 'paused') {
-          commitScreenState('playing');
-        }
-        return;
-      }
-
-      if (viewScreenState !== 'playing') return;
-
-      if (e.code === 'KeyR') {
-        canvasRef.current?.resetCamera();
-      } else if (e.code === 'KeyC') {
-        handleToggleCinematic();
-      } else if (e.code === 'KeyN') {
-        handleToggleNightMode();
-      } else if (e.code === 'KeyM') {
-        setSoundMuted((prev) => {
-          const next = !prev;
-          soundEngine.setMuted(next);
-          return next;
-        });
-      } else if (e.code === 'Space' || e.code === 'Enter') {
-        if (
-          showAssetsModal ||
-          openActionMenu !== 'none' ||
-          effectiveOpenTauntTargetPlayerId !== null ||
-          isOnlineDecisionPendingAckRef.current
-        ) {
-          return;
-        }
-        if (isActivelyControlledByMeRef.current) {
-          if (e.code === 'Space' && viewTurnPhaseRef.current === 'AWAIT_ROLL') {
-            e.preventDefault();
-            void handleRollDice();
-          } else if (viewTurnPhaseRef.current === 'REROLL_DECISION') {
-            e.preventDefault();
-            void handleConfirmRollMove();
-          } else if (viewTurnPhaseRef.current === 'CARD_REVEAL') {
-            e.preventDefault();
-            void handleConfirmCard();
-          }
-        }
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    viewScreenState,
+  useGlobalBoardHotkeys({
+    isAccountShopOpen: accountShopModalTab !== null,
+    showRulebookModal,
     openActionMenu,
     effectiveOpenTauntTargetPlayerId,
+    viewScreenState,
     selectedTileIndex,
     showAssetsModal,
-    showRulebookModal,
     viewPendingDebt,
+    isOnlineMatchRef,
+    onlinePauseOpenRef,
+    screenStateRef,
+    canvasRef,
+    isOnlineDecisionPendingAckRef,
+    isActivelyControlledByMeRef,
+    viewTurnPhaseRef,
+    setShowRulebookModal,
+    setOpenActionMenu,
+    setOpenTauntTargetPlayerId,
+    setOnlinePauseOpen,
+    setSelectedTileIndex,
+    setShowAssetsModal,
     commitScreenState,
+    setSoundMuted,
+    handleToggleCinematic,
+    handleToggleNightMode,
     handleRollDice,
     handleConfirmRollMove,
     handleConfirmCard,
-    handleToggleCinematic,
-    handleToggleNightMode,
-  ]);
+  });
 
   const currentPlayer = viewCurrentPlayer;
   const computedWinner = useMemo(
@@ -5501,7 +5374,9 @@ export default function App() {
       if (!disable3dTauntsRef.current) {
         triggerAvatarTauntFlight(kind, actor.id, targetPlayerId);
         canvasRef.current?.playBoardTaunt(kind, actor.id, targetPlayerId);
-        soundEngine.playBoardTauntLaunchSfx(kind);
+        if (!readPrefersReducedMotion()) {
+          soundEngine.playBoardTauntLaunchSfx(kind);
+        }
       }
     },
     [online.sendBoardTaunt, offlineTauntCooldownUntil, triggerAvatarTauntFlight]

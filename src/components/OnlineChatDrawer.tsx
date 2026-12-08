@@ -168,6 +168,7 @@ export const OnlineChatDrawer: React.FC<OnlineChatDrawerProps> = ({
     <div
       ref={panelRef}
       data-testid="bt-online-chat-panel"
+      data-online-chat-drawer="true"
       role={isDrawer ? 'dialog' : 'region'}
       aria-modal={isDrawer ? false : undefined}
       aria-label="Trò chuyện phòng đấu"
