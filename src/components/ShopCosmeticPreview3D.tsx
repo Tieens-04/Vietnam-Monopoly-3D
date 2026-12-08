@@ -135,20 +135,27 @@ function createPreviewNightPalette(): {
   const dummyBasicMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
   const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.2 });
 
+  const disposePalette = () => {
+    houseWindowMat.dispose();
+    hotelWindowMat.dispose();
+    hotelBeaconMat.dispose();
+    lanternSilkMat.dispose();
+    fountainWaterMat.dispose();
+    tokenHeadlightMat.dispose();
+    dummyMat.dispose();
+    dummyBasicMat.dispose();
+    starMat.dispose();
+  };
+
   const palette: NightLightingPalette = {
     houseWindowMat,
     hotelWindowMat,
     hotelBeaconMat,
-    skylineTowerMat: dummyMat,
-    cityBuildingWinMat: dummyMat,
     streetLampBulbMat: dummyMat,
     streetLampHaloMat: dummyBasicMat,
     lanternSilkMat,
     fountainWaterMat,
-    balloonGlowMat: dummyMat,
     tokenHeadlightMat,
-    oceanMat: dummyMat,
-    islandMat: dummyMat,
     lawnMat: dummyMat,
     starMat,
     skyDomeUniforms: {
@@ -162,21 +169,12 @@ function createPreviewNightPalette(): {
       uNightTop: { value: new THREE.Color() },
       uNightBottom: { value: new THREE.Color() },
     },
+    dispose: disposePalette,
   };
 
   return {
     palette,
-    dispose: () => {
-      houseWindowMat.dispose();
-      hotelWindowMat.dispose();
-      hotelBeaconMat.dispose();
-      lanternSilkMat.dispose();
-      fountainWaterMat.dispose();
-      tokenHeadlightMat.dispose();
-      dummyMat.dispose();
-      dummyBasicMat.dispose();
-      starMat.dispose();
-    },
+    dispose: disposePalette,
   };
 }
 

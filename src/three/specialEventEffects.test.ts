@@ -25,16 +25,11 @@ function makeDummyNightPalette(): NightLightingPalette {
     houseWindowMat: dummyMat,
     hotelWindowMat: dummyMat,
     hotelBeaconMat: dummyMat,
-    skylineTowerMat: dummyMat,
-    cityBuildingWinMat: dummyMat,
     streetLampBulbMat: dummyMat,
     streetLampHaloMat: new THREE.MeshBasicMaterial(),
     lanternSilkMat: dummyMat,
     fountainWaterMat: dummyMat,
-    balloonGlowMat: dummyMat,
     tokenHeadlightMat: dummyMat,
-    oceanMat: dummyMat,
-    islandMat: dummyMat,
     lawnMat: dummyMat,
     starMat: new THREE.PointsMaterial(),
     skyDomeUniforms: {
@@ -48,6 +43,7 @@ function makeDummyNightPalette(): NightLightingPalette {
       uNightTop: { value: new THREE.Color() },
       uNightBottom: { value: new THREE.Color() },
     },
+    dispose: () => {},
   };
 }
 

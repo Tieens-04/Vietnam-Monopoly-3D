@@ -84,7 +84,7 @@ export function useAccountSession() {
       if (init.body && !headers.has('Content-Type')) {
         headers.set('Content-Type', 'application/json');
       }
-      if (token) {
+      if (token && isCrossOriginServer()) {
         headers.set('Authorization', `Bearer ${token}`);
       }
       const res = await fetch(resolveApiUrl(path), {

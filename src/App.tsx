@@ -72,6 +72,7 @@ import {
   calculateTaxAmount,
   calculateTotalRealEstateValue,
   canBuyoutProperty,
+  canPlayerDeclareBankruptcy,
   canUpgradeProperty,
   clearDisownedModifiers,
   clearTileOutage,
@@ -147,6 +148,7 @@ import {
   resolvePhaseTimeoutDefaultDecision,
 } from './game/matchTurnEngine';
 import { useGlobalBoardHotkeys } from './hooks/useGlobalBoardHotkeys';
+import { useOfflineMatchController } from './hooks/useOfflineMatchController';
 import { readPrefersReducedMotion } from './three/animationDirector';
 import {
   loadSavedCinematicCameraPref,
@@ -1319,6 +1321,8 @@ export default function App() {
   viewScreenStateRef.current = viewScreenState;
   const viewBoardModifiersRef = useRef(viewBoardModifiers);
   viewBoardModifiersRef.current = viewBoardModifiers;
+  const viewPendingDebtRef = useRef(viewPendingDebt);
+  viewPendingDebtRef.current = viewPendingDebt;
   const viewPendingTacticalCardRef = useRef(viewPendingTacticalCard);
   viewPendingTacticalCardRef.current = viewPendingTacticalCard;
   const viewMatchModeRef = useRef(viewMatchMode);
@@ -1704,100 +1708,6 @@ export default function App() {
     setTurnTimeLeft(next);
   }, []);
 
-  /**
-   * Starts the roll phase (or next-turn World Tour flight) for a player and
-   * resets the 45-second per-turn clock cleanly at turn/bonus start.
-   */
-  const enterRollPhaseForPlayer = useCallback(
-    (player: PlayerState | undefined) => {
-      resetTurnClock(TURN_COUNTDOWN_SECONDS);
-      selectedDiceChoiceRef.current = 'NORMAL';
-      setSelectedDiceChoice('NORMAL');
-      if (!player || player.bankrupt) {
-        commitTurnPhase('AWAIT_ROLL');
-        return;
-      }
-
-      if (player.pendingWorldTour && !player.inJail) {
-        const hasValidTarget = BOARD_TILES.some((t) =>
-          isValidWorldTourTarget(player, t.index, propertiesRef.current)
-        );
-        if (player.cash >= WORLD_TOUR_FEE && hasValidTarget) {
-          addLog(
-            `✈️ ${player.name} kích hoạt vé Du Lịch Xuyên Việt — hãy chọn điểm đến trên bàn cờ (phí ${formatBusinessTourCompact(WORLD_TOUR_FEE)})!`,
-            player.color,
-            'highlight'
-          );
-          commitTurnPhase('WORLD_TOUR');
-          return;
-        }
-        commitPlayers((prev) =>
-          prev.map((p) =>
-            p.id === player.id ? { ...p, pendingWorldTour: false } : p
-          )
-        );
-        addLog(
-          `${player.name} không thể thực hiện Du Lịch Xuyên Việt (thiếu phí ${formatBusinessTourCompact(WORLD_TOUR_FEE)} hoặc không còn điểm đến hợp lệ).`,
-          player.color,
-          'neutral'
-        );
-      }
-
-      commitTurnPhase('AWAIT_ROLL');
-    },
-    [addLog, commitPlayers, commitTurnPhase]
-  );
-
-  const advanceToNextPlayerOffline = useCallback(
-    (currPlayers: PlayerState[] = playersRef.current) => {
-      setSelectedTileIndex(null);
-      setShowAssetsModal(false);
-      commitPendingTacticalCard(null);
-      const nextIdx = getNextActivePlayerIndex(currPlayers, activeIdxRef.current);
-      activeIdxRef.current = nextIdx;
-      setActivePlayerIndex(nextIdx);
-      turnCountRef.current += 1;
-      setTurnCount(turnCountRef.current);
-      enterRollPhaseForPlayer(currPlayers[nextIdx]);
-    },
-    [commitPendingTacticalCard, enterRollPhaseForPlayer]
-  );
-
-  /**
-   * Completes the current roll's tile/card/modal action per authentic Business Tour rules:
-   * - Checks instant match victory first.
-   * - Grants immediate bonus roll on 1st or 2nd Doubles streak (when not jailed/bankrupt).
-   * - Otherwise auto-advances directly to the next active player without manual End Turn click!
-   */
-  const completeTurnAfterAction = useCallback(
-    (overridePlayer?: PlayerState) => {
-      commitPendingTacticalCard(null);
-      const currPlayers = playersRef.current;
-      const currProps = propertiesRef.current;
-      if (checkAndTriggerMatchVictory(currPlayers, currProps)) {
-        return;
-      }
-      const activePlayer = overridePlayer ?? currPlayers[activeIdxRef.current];
-      if (activePlayer && shouldGrantImmediateDoublesRoll(activePlayer)) {
-        addLog(
-          `🎲 ${activePlayer.name} được thưởng thêm 1 lượt đổ xúc xắc nhờ ra đôi!`,
-          activePlayer.color,
-          'highlight'
-        );
-        enterRollPhaseForPlayer(activePlayer);
-        return;
-      }
-      advanceToNextPlayerOffline(currPlayers);
-    },
-    [
-      addLog,
-      advanceToNextPlayerOffline,
-      checkAndTriggerMatchVictory,
-      commitPendingTacticalCard,
-      enterRollPhaseForPlayer,
-    ]
-  );
-
   const dismissBotBubble = useCallback((botId: number) => {
     if (bubbleTimersRef.current[botId]) {
       clearTimeout(bubbleTimersRef.current[botId]);
@@ -1899,6 +1809,71 @@ export default function App() {
     },
     [addLog]
   );
+
+  const {
+    completeTurnAfterAction,
+    executePlayerBankruptcyOffline,
+    handlePayJailFine,
+    handleUseJailCard,
+    handleBuyProperty,
+    handleSkipBuy,
+    handleOnTileUpgrade,
+    handleSkipOnTileUpgrade,
+    handleConfirmBuyout,
+    handleSkipBuyout,
+    handleConfirmChampionship,
+    handleSkipChampionship,
+    handleSkipWorldTour,
+    handleApplyTacticalCard,
+    handleSkipTacticalCard,
+    handleExecuteDebtSaleAndPay,
+    handleDeclareBankruptcy,
+  } = useOfflineMatchController({
+    isOnlineMatchRef,
+    isActivelyControlledByMeRef,
+    viewTurnPhaseRef,
+    viewPendingDebtRef,
+    viewPlayersRef,
+    viewActiveIdxRef,
+    viewPropertiesRef,
+    viewBoardModifiersRef,
+    viewMatchModeRef,
+    screenStateRef,
+    turnPhaseRef,
+    playersRef,
+    activeIdxRef,
+    turnCountRef,
+    propertiesRef,
+    boardModifiersRef,
+    matchModeRef,
+    pendingDebtRef,
+    pendingDebtQueueRef,
+    debtReturnToPlayerIndexRef,
+    pendingTacticalCardRef,
+    isFreeChampionshipRef,
+    selectedDiceChoiceRef,
+    canvasRef,
+    submitOnlineDecision,
+    sendOnlineGameAction: online.sendGameAction,
+    commitPlayers,
+    commitProperties,
+    commitBoardModifiers,
+    commitTurnPhase,
+    commitScreenState,
+    commitPendingDebt,
+    commitPendingTacticalCard,
+    setFreeChampionshipFlag,
+    setMatchWinnerResult,
+    setActivePlayerIndex,
+    setTurnCount,
+    setSelectedTileIndex,
+    setShowAssetsModal,
+    setSelectedDiceChoice,
+    resetTurnClock,
+    ensureTurnClockFloor,
+    addLog,
+    triggerBotQuip,
+  });
 
   const startNewGame = useCallback(
     (
@@ -2094,228 +2069,6 @@ export default function App() {
     return chanceDeckRef.current.pop()!;
   }, []);
 
-  const advanceAfterQueuedDebtOffline = useCallback((): boolean => {
-    if (
-      debtReturnToPlayerIndexRef.current === null &&
-      pendingDebtQueueRef.current.length === 0
-    ) {
-      return false;
-    }
-
-    while (pendingDebtQueueRef.current.length > 0) {
-      const nextDebt = pendingDebtQueueRef.current.shift()!;
-      const currPlayers = playersRef.current;
-      const debtorIdx = currPlayers.findIndex(
-        (p) => p.id === nextDebt.debtorId && !p.bankrupt
-      );
-      if (debtorIdx < 0) continue;
-      const debtor = currPlayers[debtorIdx];
-      const creditor =
-        nextDebt.creditorId !== null
-          ? currPlayers.find((p) => p.id === nextDebt.creditorId && !p.bankrupt) || null
-          : null;
-      if (nextDebt.creditorId !== null && !creditor) continue;
-
-      if (debtor.cash >= nextDebt.amount) {
-        commitPlayers((prev) =>
-          prev.map((p) => {
-            if (p.id === debtor.id) return { ...p, cash: p.cash - nextDebt.amount };
-            if (creditor && p.id === creditor.id) {
-              return { ...p, cash: p.cash + nextDebt.amount };
-            }
-            return p;
-          })
-        );
-        soundEngine.playCashPay();
-        addLog(
-          `${debtor.name} thanh toán đủ ${formatBusinessTourCompact(nextDebt.amount)} (${nextDebt.reason}).`,
-          debtor.color,
-          'positive'
-        );
-        continue;
-      }
-
-      const ownedCount = Object.values(propertiesRef.current).filter(
-        (pr) => pr.ownerId === debtor.id
-      ).length;
-      if (ownedCount === 0) {
-        const payout = calculateBankruptcyCreditorPayout(
-          debtor,
-          nextDebt.creditorId,
-          propertiesRef.current
-        );
-        const updated = commitPlayers((prev) =>
-          prev.map((p) => {
-            if (p.id === debtor.id) {
-              return {
-                ...p,
-                cash: 0,
-                bankrupt: true,
-                inJail: false,
-                jailTurns: 0,
-                doublesStreak: 0,
-                pendingWorldTour: false,
-              };
-            }
-            if (creditor && p.id === creditor.id) {
-              return { ...p, cash: p.cash + payout };
-            }
-            return p;
-          })
-        );
-        addLog(
-          `💸 ${debtor.name} không đủ ${formatBusinessTourCompact(nextDebt.amount)} (${nextDebt.reason}) và không còn BĐS — tự động phá sản!`,
-          debtor.color,
-          'negative'
-        );
-        if (checkAndTriggerMatchVictory(updated, propertiesRef.current)) {
-          return true;
-        }
-        continue;
-      }
-
-      activeIdxRef.current = debtorIdx;
-      setActivePlayerIndex(debtorIdx);
-      setSelectedTileIndex(null);
-      commitPendingDebt(nextDebt);
-      ensureTurnClockFloor(25);
-      commitTurnPhase('DEBT_RESOLUTION');
-      if (!debtor.isBot) {
-        setShowAssetsModal(true);
-      }
-      addLog(
-        `${debtor.name} thiếu tiền mặt để trả ${formatBusinessTourCompact(nextDebt.amount)} (${nextDebt.reason}) — cần bán tài sản hoặc phá sản!`,
-        debtor.color,
-        'negative'
-      );
-      return true;
-    }
-
-    const returnIdx = debtReturnToPlayerIndexRef.current;
-    debtReturnToPlayerIndexRef.current = null;
-    commitPendingDebt(null);
-    const currPlayers = playersRef.current;
-    if (returnIdx !== null && currPlayers[returnIdx] && !currPlayers[returnIdx].bankrupt) {
-      activeIdxRef.current = returnIdx;
-      setActivePlayerIndex(returnIdx);
-      completeTurnAfterAction(currPlayers[returnIdx]);
-    } else {
-      advanceToNextPlayerOffline(currPlayers);
-    }
-    return true;
-  }, [
-    addLog,
-    advanceToNextPlayerOffline,
-    checkAndTriggerMatchVictory,
-    commitPendingDebt,
-    commitPlayers,
-    commitTurnPhase,
-    completeTurnAfterAction,
-  ]);
-
-  /**
-   * Executes authentic Business Tour player bankruptcy:
-   * - If owed to an opponent (`creditorId !== null`), pays creditor `leftoverCash + 100% liquidated real estate value`.
-   * - Resets all debtor properties to unowned (`ownerId: null, level: 0`) in the Bank.
-   */
-  const executePlayerBankruptcyOffline = useCallback(
-    (player: PlayerState, creditorId: number | null, reason?: string) => {
-      const currProps = propertiesRef.current;
-      const totalPayout = calculateBankruptcyCreditorPayout(
-        player,
-        creditorId,
-        currProps
-      );
-      const liquidatedPropertyValue = calculateTotalRealEstateValue(
-        player.id,
-        currProps
-      );
-      const creditor =
-        creditorId !== null
-          ? playersRef.current.find((p) => p.id === creditorId)
-          : null;
-
-      const updatedPlayers = playersRef.current.map((p) => {
-        if (p.id === player.id) {
-          return {
-            ...p,
-            cash: 0,
-            bankrupt: true,
-            inJail: false,
-            jailTurns: 0,
-            doublesStreak: 0,
-            pendingWorldTour: false,
-          };
-        }
-        if (creditorId !== null && p.id === creditorId) {
-          return { ...p, cash: p.cash + totalPayout };
-        }
-        return p;
-      });
-
-      const nextProps: Record<number, PropertyState> = { ...currProps };
-      for (const key of Object.keys(nextProps)) {
-        const idx = Number(key);
-        if (nextProps[idx].ownerId === player.id) {
-          nextProps[idx] = {
-            tileIndex: idx,
-            ownerId: null,
-            level: 0,
-          };
-        }
-      }
-
-      const nextMods = clearDisownedModifiers(boardModifiersRef.current, nextProps);
-      commitPlayers(updatedPlayers);
-      commitProperties(nextProps);
-      commitBoardModifiers(nextMods);
-      commitPendingDebt(null);
-      setShowAssetsModal(false);
-      commitPendingTacticalCard(null);
-      soundEngine.playBankruptSlump();
-      canvasRef.current?.dispatchAnimationCue({
-        kind: 'TOKEN_REACTION',
-        playerId: player.id,
-        reaction: 'bankrupt',
-      });
-
-      if (creditor) {
-        addLog(
-          `💥 ${player.name} PHÁ SẢN khi thanh toán ${reason ? `(${reason})` : 'nợ'}! ${creditor.name} nhận đền bù ${formatBusinessTourCompact(totalPayout)}${liquidatedPropertyValue > 0 ? ` (gồm thanh lý BĐS ${formatBusinessTourCompact(liquidatedPropertyValue)})` : ''}; đất trả về Ngân hàng.`,
-          player.color,
-          'negative'
-        );
-      } else {
-        addLog(
-          `💥 ${player.name} chính thức PHÁ SẢN${reason ? ` (${reason})` : ''}! Toàn bộ bất động sản được trả về Ngân hàng.`,
-          player.color,
-          'negative'
-        );
-      }
-
-      if (checkAndTriggerMatchVictory(updatedPlayers, nextProps)) {
-        return;
-      }
-
-      if (advanceAfterQueuedDebtOffline()) {
-        return;
-      }
-
-      advanceToNextPlayerOffline(updatedPlayers);
-    },
-    [
-      addLog,
-      advanceAfterQueuedDebtOffline,
-      advanceToNextPlayerOffline,
-      checkAndTriggerMatchVictory,
-      commitBoardModifiers,
-      commitPendingDebt,
-      commitPendingTacticalCard,
-      commitPlayers,
-      commitProperties,
-    ]
-  );
-
   /**
    * Charges `amount` from `payerId` to `creditorId` (or Bank if null).
    * If insufficient cash:
@@ -2433,7 +2186,7 @@ export default function App() {
         (pr) => pr.ownerId === payer.id
       ).length;
       if (ownedPropertyCount === 0) {
-        executePlayerBankruptcyOffline(payer, creditorId, reason);
+        executePlayerBankruptcyOffline(payer, creditorId, reason, amount);
         return false;
       }
 
@@ -3172,516 +2925,6 @@ export default function App() {
     [commitDiceRollOutcome, online.sendGameAction, submitOnlineDecision]
   );
 
-  const handlePayJailFine = useCallback(() => {
-    if (isOnlineMatchRef.current) {
-      if (
-        isActivelyControlledByMeRef.current &&
-        viewTurnPhaseRef.current === 'AWAIT_ROLL' &&
-        submitOnlineDecision()
-      ) {
-        online.sendGameAction({ kind: 'PAY_JAIL_FINE' });
-      }
-      return;
-    }
-    if (screenStateRef.current !== 'playing' || turnPhaseRef.current !== 'AWAIT_ROLL') {
-      return;
-    }
-    const player = playersRef.current[activeIdxRef.current];
-    if (!player || !player.inJail || player.cash < JAIL_FINE) return;
-
-    soundEngine.playCashPay();
-    commitPlayers((prev) =>
-      prev.map((p) =>
-        p.id === player.id
-          ? {
-              ...p,
-              cash: p.cash - JAIL_FINE,
-              inJail: false,
-              jailTurns: 0,
-              doublesStreak: 0,
-            }
-          : p
-      )
-    );
-    addLog(
-      `${player.name} nộp phạt ${formatBusinessTourCompact(JAIL_FINE)} để rời khỏi Đảo Hoang ngay lập tức.`,
-      player.color,
-      'highlight'
-    );
-    if (player.isBot) {
-      triggerBotQuip(
-        buildBotPenaltyQuipPayload(
-          { ...player, cash: player.cash - JAIL_FINE },
-          'Tiền chuộc rời Đảo Hoang',
-          JAIL_FINE
-        )
-      );
-    }
-  }, [addLog, commitPlayers, online.sendGameAction, submitOnlineDecision, triggerBotQuip]);
-
-  const handleUseJailCard = useCallback(() => {
-    if (isOnlineMatchRef.current) {
-      if (
-        isActivelyControlledByMeRef.current &&
-        viewTurnPhaseRef.current === 'AWAIT_ROLL' &&
-        submitOnlineDecision()
-      ) {
-        online.sendGameAction({ kind: 'USE_JAIL_CARD' });
-      }
-      return;
-    }
-    if (screenStateRef.current !== 'playing' || turnPhaseRef.current !== 'AWAIT_ROLL') {
-      return;
-    }
-    const player = playersRef.current[activeIdxRef.current];
-    if (!player || !player.inJail || player.jailFreeCards <= 0) return;
-
-    soundEngine.playCardDraw();
-    commitPlayers((prev) =>
-      prev.map((p) =>
-        p.id === player.id
-          ? {
-              ...p,
-              jailFreeCards: p.jailFreeCards - 1,
-              inJail: false,
-              jailTurns: 0,
-              doublesStreak: 0,
-            }
-          : p
-      )
-    );
-    addLog(
-      `${player.name} sử dụng Thẻ Thoát Đảo để rời Đảo Hoang!`,
-      player.color,
-      'positive'
-    );
-  }, [addLog, commitPlayers, online.sendGameAction, submitOnlineDecision]);
-
-  const handleBuyProperty = useCallback(
-    (requestedInitialLevel: number = 0) => {
-      if (isOnlineMatchRef.current) {
-        if (
-          isActivelyControlledByMeRef.current &&
-          viewTurnPhaseRef.current === 'BUY_DECISION' &&
-          submitOnlineDecision()
-        ) {
-          online.sendGameAction({ kind: 'BUY_PROPERTY', initialLevel: requestedInitialLevel });
-        }
-        return;
-      }
-      if (turnPhaseRef.current !== 'BUY_DECISION') return;
-      const player = playersRef.current[activeIdxRef.current];
-      if (!player) return;
-
-      const tile = BOARD_TILES[player.position];
-      if (!tile) {
-        completeTurnAfterAction(player);
-        return;
-      }
-
-      const buyCheck = validateInitialPropertyPurchase(
-        player,
-        tile.index,
-        requestedInitialLevel
-      );
-      if (!buyCheck.allowed) {
-        if (player.isBot) {
-          completeTurnAfterAction(player);
-        }
-        return;
-      }
-      const { safeLevel, totalCost } = buyCheck;
-
-      const nextPlayers = playersRef.current.map((p) =>
-        p.id === player.id ? { ...p, cash: p.cash - totalCost } : p
-      );
-      const nextProps: Record<number, PropertyState> = {
-        ...propertiesRef.current,
-        [tile.index]: {
-          tileIndex: tile.index,
-          ownerId: player.id,
-          level: safeLevel,
-        },
-      };
-
-      if (safeLevel > 0) {
-        soundEngine.playBuildHouse(safeLevel);
-      } else {
-        soundEngine.playBuyProperty();
-      }
-      canvasRef.current?.dispatchAnimationCue({
-        kind: 'TOKEN_REACTION',
-        playerId: player.id,
-        reaction: 'buy_proud',
-      });
-      commitPlayers(nextPlayers);
-      commitProperties(nextProps);
-
-      const compactCost = formatBusinessTourCompact(totalCost);
-      addLog(
-        safeLevel > 0
-          ? `${player.name} mua ${tile.name} và xây ngay Nhà Cấp ${safeLevel} (-${compactCost})!`
-          : `${player.name} mua thành công ${tile.name} với giá ${compactCost}!`,
-        player.color,
-        'positive'
-      );
-
-      if (player.isBot) {
-        triggerBotQuip(
-          buildBotBuyQuipPayload(
-            { ...player, cash: player.cash - totalCost },
-            tile.index,
-            totalCost,
-            nextProps,
-            'DIRECT'
-          )
-        );
-      }
-
-      completeTurnAfterAction(nextPlayers.find((p) => p.id === player.id));
-    },
-    [
-      addLog,
-      commitPlayers,
-      commitProperties,
-      completeTurnAfterAction,
-      online.sendGameAction,
-      submitOnlineDecision,
-      triggerBotQuip,
-    ]
-  );
-
-  const handleSkipBuy = useCallback(() => {
-    if (isOnlineMatchRef.current) {
-      if (
-        isActivelyControlledByMeRef.current &&
-        viewTurnPhaseRef.current === 'BUY_DECISION' &&
-        submitOnlineDecision()
-      ) {
-        online.sendGameAction({ kind: 'SKIP_BUY' });
-      }
-      return;
-    }
-    if (turnPhaseRef.current !== 'BUY_DECISION') return;
-    const player = playersRef.current[activeIdxRef.current];
-    if (player) {
-      const tile = BOARD_TILES[player.position];
-      addLog(`${player.name} bỏ qua cơ hội mua ${tile.name}.`, player.color);
-    }
-    completeTurnAfterAction(player);
-  }, [addLog, completeTurnAfterAction, online.sendGameAction, submitOnlineDecision]);
-
-  const handleOnTileUpgrade = useCallback(
-    (targetLevel: number) => {
-      if (isOnlineMatchRef.current) {
-        if (
-          isActivelyControlledByMeRef.current &&
-          viewTurnPhaseRef.current === 'UPGRADE_DECISION' &&
-          submitOnlineDecision()
-        ) {
-          online.sendGameAction({ kind: 'UPGRADE_PROPERTY', targetLevel });
-        }
-        return;
-      }
-      if (turnPhaseRef.current !== 'UPGRADE_DECISION') return;
-      const player = playersRef.current[activeIdxRef.current];
-      if (!player) return;
-
-      const tileIndex = player.position;
-      const prop = propertiesRef.current[tileIndex];
-      if (!prop || !isValidUpgradeTargetLevel(targetLevel, prop.level)) {
-        if (player.isBot) {
-          completeTurnAfterAction(player);
-        }
-        return;
-      }
-      const check = canUpgradeProperty(player, tileIndex, propertiesRef.current, {
-        isOnTileLanding: true,
-        targetLevel,
-      });
-      if (!check.allowed) {
-        if (player.isBot) {
-          completeTurnAfterAction(player);
-        }
-        return;
-      }
-
-      soundEngine.playBuildHouse(targetLevel);
-      canvasRef.current?.dispatchAnimationCue({
-        kind: 'TOKEN_REACTION',
-        playerId: player.id,
-        reaction: 'buy_proud',
-      });
-      const nextPlayers = commitPlayers((prev) =>
-        prev.map((p) => (p.id === player.id ? { ...p, cash: p.cash - check.cost } : p))
-      );
-      commitProperties((prev) => ({
-        ...prev,
-        [tileIndex]: {
-          ...prev[tileIndex],
-          level: targetLevel,
-        },
-      }));
-
-      const tile = BOARD_TILES[tileIndex];
-      const compactCost = formatBusinessTourCompact(check.cost);
-      addLog(
-        targetLevel === 4
-          ? `${player.name} nâng cấp ${tile.name} lên KHÁCH SẠN BIỂU TƯỢNG (Cấp 4 ★ · Miễn mua đứt & chống Động đất, -${compactCost})!`
-          : `${player.name} nâng cấp ${tile.name} lên Nhà Cấp ${targetLevel} (-${compactCost}).`,
-        player.color,
-        'positive'
-      );
-      completeTurnAfterAction(nextPlayers.find((p) => p.id === player.id));
-    },
-    [
-      addLog,
-      commitPlayers,
-      commitProperties,
-      completeTurnAfterAction,
-      online.sendGameAction,
-      submitOnlineDecision,
-    ]
-  );
-
-  const handleSkipOnTileUpgrade = useCallback(() => {
-    if (isOnlineMatchRef.current) {
-      if (
-        isActivelyControlledByMeRef.current &&
-        viewTurnPhaseRef.current === 'UPGRADE_DECISION' &&
-        submitOnlineDecision()
-      ) {
-        online.sendGameAction({ kind: 'SKIP_UPGRADE' });
-      }
-      return;
-    }
-    if (turnPhaseRef.current !== 'UPGRADE_DECISION') return;
-    completeTurnAfterAction();
-  }, [completeTurnAfterAction, online.sendGameAction, submitOnlineDecision]);
-
-  const handleConfirmBuyout = useCallback(() => {
-    if (isOnlineMatchRef.current) {
-      if (
-        isActivelyControlledByMeRef.current &&
-        viewTurnPhaseRef.current === 'BUYOUT_DECISION' &&
-        submitOnlineDecision()
-      ) {
-        online.sendGameAction({ kind: 'CONFIRM_BUYOUT' });
-      }
-      return;
-    }
-    if (turnPhaseRef.current !== 'BUYOUT_DECISION') return;
-    const buyer = playersRef.current[activeIdxRef.current];
-    if (!buyer) return;
-
-    const tileIndex = buyer.position;
-    const currProps = propertiesRef.current;
-    const prop = currProps[tileIndex];
-    const check = canBuyoutProperty(
-      buyer,
-      tileIndex,
-      currProps,
-      boardModifiersRef.current,
-      playersRef.current,
-      matchModeRef.current
-    );
-    if (!check.allowed || !prop || prop.ownerId === null) {
-      if (buyer.isBot) {
-        completeTurnAfterAction(buyer);
-      }
-      return;
-    }
-
-    const prevOwner = playersRef.current.find((p) => p.id === prop.ownerId);
-    const nextPlayers = playersRef.current.map((p) => {
-      if (p.id === buyer.id) return { ...p, cash: p.cash - check.cost };
-      if (p.id === prop.ownerId) return { ...p, cash: p.cash + check.cost };
-      return p;
-    });
-    const nextProps: Record<number, PropertyState> = {
-      ...currProps,
-      [tileIndex]: {
-        ...prop,
-        ownerId: buyer.id,
-      },
-    };
-
-    soundEngine.playAuctionGavel();
-    commitPlayers(nextPlayers);
-    commitProperties(nextProps);
-
-    const tile = BOARD_TILES[tileIndex];
-    addLog(
-      `${buyer.name} chi ${formatBusinessTourCompact(check.cost)} (2×) THÂU TÓM ĐÔ THỊ ${tile.name} từ ${prevOwner?.name || 'đối thủ'}!`,
-      buyer.color,
-      'highlight'
-    );
-
-    const updatedBuyer = nextPlayers.find((p) => p.id === buyer.id) || buyer;
-    if (updatedBuyer.isBot) {
-      triggerBotQuip(
-        buildBotBuyQuipPayload(
-          updatedBuyer,
-          tileIndex,
-          check.cost,
-          nextProps,
-          'BUYOUT'
-        )
-      );
-    }
-
-    if (checkAndTriggerMatchVictory(nextPlayers, nextProps)) {
-      return;
-    }
-
-    completeTurnAfterAction(updatedBuyer);
-  }, [
-    addLog,
-    checkAndTriggerMatchVictory,
-    commitPlayers,
-    commitProperties,
-    completeTurnAfterAction,
-    online.sendGameAction,
-    submitOnlineDecision,
-    triggerBotQuip,
-  ]);
-
-  const handleSkipBuyout = useCallback(() => {
-    if (isOnlineMatchRef.current) {
-      if (
-        isActivelyControlledByMeRef.current &&
-        viewTurnPhaseRef.current === 'BUYOUT_DECISION' &&
-        submitOnlineDecision()
-      ) {
-        online.sendGameAction({ kind: 'SKIP_BUYOUT' });
-      }
-      return;
-    }
-    if (turnPhaseRef.current !== 'BUYOUT_DECISION') return;
-    completeTurnAfterAction();
-  }, [completeTurnAfterAction, online.sendGameAction, submitOnlineDecision]);
-
-  const handleSkipChampionship = useCallback(() => {
-    if (isOnlineMatchRef.current) {
-      if (
-        isActivelyControlledByMeRef.current &&
-        viewTurnPhaseRef.current === 'CHAMPIONSHIP_SELECTION' &&
-        submitOnlineDecision()
-      ) {
-        online.sendGameAction({ kind: 'SKIP_CHAMPIONSHIP' });
-      }
-      return;
-    }
-    if (turnPhaseRef.current !== 'CHAMPIONSHIP_SELECTION') return;
-    const player = playersRef.current[activeIdxRef.current];
-    setFreeChampionshipFlag(false);
-    if (player) {
-      addLog(`${player.name} bỏ qua quyền đăng cai Cúp Quốc Gia.`, player.color);
-    }
-    completeTurnAfterAction(player);
-  }, [
-    addLog,
-    completeTurnAfterAction,
-    online.sendGameAction,
-    setFreeChampionshipFlag,
-    submitOnlineDecision,
-  ]);
-
-  const handleConfirmChampionship = useCallback(
-    (targetTile: number) => {
-      if (isOnlineMatchRef.current) {
-        if (
-          isActivelyControlledByMeRef.current &&
-          viewTurnPhaseRef.current === 'CHAMPIONSHIP_SELECTION' &&
-          submitOnlineDecision()
-        ) {
-          online.sendGameAction({ kind: 'CONFIRM_CHAMPIONSHIP', targetTile });
-        }
-        return;
-      }
-      if (turnPhaseRef.current !== 'CHAMPIONSHIP_SELECTION') return;
-      const player = playersRef.current[activeIdxRef.current];
-      if (!player) return;
-
-      const champCheck = validateChampionshipHostSelection(
-        player,
-        targetTile,
-        propertiesRef.current,
-        isFreeChampionshipRef.current
-      );
-      if (!champCheck.allowed) {
-        if (player.isBot) {
-          setFreeChampionshipFlag(false);
-          completeTurnAfterAction(player);
-        }
-        return;
-      }
-      const prop = propertiesRef.current[targetTile];
-      const tile = BOARD_TILES[targetTile];
-      const fee = champCheck.fee;
-
-      const nextPlayers = commitPlayers((prev) =>
-        prev.map((p) => (p.id === player.id ? { ...p, cash: p.cash - fee } : p))
-      );
-      const nextMods = commitBoardModifiers((prev) =>
-        applyChampionshipHost(prev, targetTile)
-      );
-      setFreeChampionshipFlag(false);
-
-      if (fee > 0) soundEngine.playCashPay();
-      soundEngine.playBuildHouse(prop.level + 1);
-      canvasRef.current?.dispatchAnimationCue({
-        kind: 'CAMERA_FOCUS',
-        shot: 'special_event',
-        tileIndex: targetTile,
-        shake: false,
-      });
-      addLog(
-        `🏆 ${player.name} đăng cai Cúp Quốc Gia tại ${tile.name} (${nextMods.championshipMultiplier}× tiền thuê${fee > 0 ? `, phí -${formatBusinessTourCompact(fee)}` : ', miễn phí'})!`,
-        player.color,
-        'highlight'
-      );
-      completeTurnAfterAction(nextPlayers.find((p) => p.id === player.id));
-    },
-    [
-      addLog,
-      commitBoardModifiers,
-      commitPlayers,
-      completeTurnAfterAction,
-      online.sendGameAction,
-      setFreeChampionshipFlag,
-      submitOnlineDecision,
-    ]
-  );
-
-  const handleSkipWorldTour = useCallback(() => {
-    if (isOnlineMatchRef.current) {
-      if (
-        isActivelyControlledByMeRef.current &&
-        viewTurnPhaseRef.current === 'WORLD_TOUR' &&
-        submitOnlineDecision()
-      ) {
-        online.sendGameAction({ kind: 'SKIP_WORLD_TOUR' });
-      }
-      return;
-    }
-    if (turnPhaseRef.current !== 'WORLD_TOUR') return;
-    const player = playersRef.current[activeIdxRef.current];
-    if (player) {
-      commitPlayers((prev) =>
-        prev.map((p) =>
-          p.id === player.id ? { ...p, pendingWorldTour: false } : p
-        )
-      );
-      addLog(
-        `${player.name} bỏ qua chuyến bay Du Lịch Xuyên Việt và đổ xúc xắc như thường.`,
-        player.color
-      );
-    }
-    ensureTurnClockFloor(18);
-    commitTurnPhase('AWAIT_ROLL');
-  }, [addLog, commitPlayers, commitTurnPhase, online.sendGameAction, submitOnlineDecision]);
-
   const handleSelectWorldTourTarget = useCallback(
     async (targetTile: number) => {
       if (isOnlineMatchRef.current) {
@@ -4095,331 +3338,6 @@ export default function App() {
     setFreeChampionshipFlag,
     submitOnlineDecision,
   ]);
-
-  const handleApplyTacticalCard = useCallback(
-    (targetTile: number) => {
-      if (isOnlineMatchRef.current) {
-        if (
-          isActivelyControlledByMeRef.current &&
-          viewTurnPhaseRef.current === 'CARD_TARGET_SELECTION' &&
-          submitOnlineDecision()
-        ) {
-          online.sendGameAction({ kind: 'APPLY_TACTICAL_CARD', targetTile });
-        }
-        return;
-      }
-      if (turnPhaseRef.current !== 'CARD_TARGET_SELECTION') return;
-      if (!isValidTileIndex(targetTile)) return;
-      const kind = pendingTacticalCardRef.current;
-      const player = playersRef.current[activeIdxRef.current];
-      if (!kind || !player) return;
-
-      const valid = getValidTacticalCardTargets(
-        kind,
-        player.id,
-        propertiesRef.current,
-        boardModifiersRef.current,
-        playersRef.current,
-        matchModeRef.current
-      );
-      if (!valid.includes(targetTile)) return;
-
-      const tile = BOARD_TILES[targetTile];
-      const prevLevel = propertiesRef.current[targetTile]?.level ?? 0;
-      if (kind === 'EARTHQUAKE') {
-        const res = applyEarthquakeToTile(
-          targetTile,
-          propertiesRef.current,
-          boardModifiersRef.current
-        );
-        commitProperties(res.nextProperties);
-        commitBoardModifiers(res.nextModifiers);
-        canvasRef.current?.dispatchAnimationCue({
-          kind: 'CAMERA_FOCUS',
-          shot: 'special_event',
-          tileIndex: targetTile,
-          shake: !res.blockedByShield,
-        });
-        if (res.blockedByShield) {
-          soundEngine.playBuildHouse(2);
-          addLog(
-            `🛡️ Khiên Bảo Hộ tại ${tile.name} đã hấp thụ hoàn toàn cơn Địa Chấn của ${player.name}!`,
-            player.color,
-            'highlight'
-          );
-        } else if (res.destroyedToBank) {
-          soundEngine.playEarthquakeImpact();
-          canvasRef.current?.dispatchAnimationCue({
-            kind: 'BUILDING_EVENT',
-            tileIndex: targetTile,
-            effect: 'quake',
-          });
-          addLog(
-            `🌋 ĐỊA CHẤN! ${player.name} san phẳng ${tile.name} — mảnh đất sụp đổ trả về Ngân hàng!`,
-            player.color,
-            'highlight'
-          );
-        } else {
-          soundEngine.playJailAlert();
-          addLog(
-            `🌋 ĐỊA CHẤN! ${player.name} làm ${tile.name} giảm từ Nhà Cấp ${prevLevel} xuống ${res.newLevel === 0 ? 'Đất trống' : `Nhà Cấp ${res.newLevel}`}!`,
-            player.color,
-            'highlight'
-          );
-        }
-      } else if (kind === 'POWER_OUTAGE') {
-        const res = applyPowerOutageToTile(
-          targetTile,
-          propertiesRef.current,
-          boardModifiersRef.current
-        );
-        commitBoardModifiers(res.nextModifiers);
-        canvasRef.current?.dispatchAnimationCue({
-          kind: 'CAMERA_FOCUS',
-          shot: 'special_event',
-          tileIndex: targetTile,
-          shake: false,
-        });
-        if (res.blockedByShield) {
-          soundEngine.playBuildHouse(2);
-          addLog(
-            `🛡️ Khiên Bảo Hộ tại ${tile.name} đã chặn đứng sự cố Mất Điện từ ${player.name}!`,
-            player.color,
-            'highlight'
-          );
-        } else {
-          soundEngine.playJailAlert();
-          addLog(
-            `⚡ CẮT ĐIỆN! ${player.name} làm ${tile.name} tê liệt điện lưới — miễn phí thuê (0K) cho lượt khách ghé thăm tiếp theo!`,
-            player.color,
-            'highlight'
-          );
-        }
-      } else if (kind === 'SHIELD_CITY') {
-        const nextMods = applyShieldToTile(targetTile, boardModifiersRef.current);
-        commitBoardModifiers(nextMods);
-        soundEngine.playBuildHouse(3);
-        addLog(
-          `🛡️ ${player.name} dựng Khiên Bảo Hộ cho ${tile.name} (chống Mua đứt 2× & chặn 1 đòn phá hoại)!`,
-          player.color,
-          'positive'
-        );
-      }
-
-      commitPendingTacticalCard(null);
-      completeTurnAfterAction(player);
-    },
-    [
-      addLog,
-      commitBoardModifiers,
-      commitPendingTacticalCard,
-      commitProperties,
-      completeTurnAfterAction,
-      online.sendGameAction,
-      submitOnlineDecision,
-    ]
-  );
-
-  const handleSkipTacticalCard = useCallback(() => {
-    if (isOnlineMatchRef.current) {
-      if (
-        isActivelyControlledByMeRef.current &&
-        viewTurnPhaseRef.current === 'CARD_TARGET_SELECTION' &&
-        submitOnlineDecision()
-      ) {
-        online.sendGameAction({ kind: 'SKIP_TACTICAL_CARD' });
-      }
-      return;
-    }
-    if (turnPhaseRef.current !== 'CARD_TARGET_SELECTION') return;
-    const player = playersRef.current[activeIdxRef.current];
-    commitPendingTacticalCard(null);
-    if (player) {
-      addLog(`${player.name} bỏ qua việc sử dụng thẻ chiến thuật.`, player.color);
-    }
-    completeTurnAfterAction(player);
-  }, [
-    addLog,
-    commitPendingTacticalCard,
-    completeTurnAfterAction,
-    online.sendGameAction,
-    submitOnlineDecision,
-  ]);
-
-  const handleExecuteDebtSaleAndPay = useCallback(
-    (tileIndicesToSell: number[]) => {
-      if (isOnlineMatchRef.current) {
-        if (
-          isActivelyControlledByMeRef.current &&
-          viewTurnPhaseRef.current === 'DEBT_RESOLUTION' &&
-          submitOnlineDecision()
-        ) {
-          online.sendGameAction({ kind: 'SELL_AND_PAY_DEBT', tileIndicesToSell });
-        }
-        return;
-      }
-      const activeDebt = pendingDebtRef.current;
-      if (turnPhaseRef.current !== 'DEBT_RESOLUTION' || !activeDebt) return;
-      if (
-        !Array.isArray(tileIndicesToSell) ||
-        !tileIndicesToSell.every((n) => isValidTileIndex(n))
-      ) {
-        return;
-      }
-      const player =
-        (activeDebt.debtorId !== undefined
-          ? playersRef.current.find((p) => p.id === activeDebt.debtorId)
-          : undefined) ?? playersRef.current[activeIdxRef.current];
-      if (!player) return;
-
-      const uniqueTiles = Array.from(new Set(tileIndicesToSell));
-      const currProps = propertiesRef.current;
-      const nextProps: Record<number, PropertyState> = { ...currProps };
-      let totalRefund = 0;
-      let soldCount = 0;
-
-      for (const tileIdx of uniqueTiles) {
-        const prop = nextProps[tileIdx];
-        if (!prop || prop.ownerId !== player.id) continue;
-        totalRefund += calculatePropertyInvestedValue(tileIdx, prop.level);
-        nextProps[tileIdx] = {
-          tileIndex: tileIdx,
-          ownerId: null,
-          level: 0,
-        };
-        soldCount += 1;
-      }
-
-      const { amount, creditorId, reason, originTileIndex } = activeDebt;
-      const availableCash = Math.max(0, player.cash) + totalRefund;
-      if (availableCash < amount) return;
-
-      const updatedPayerCash = availableCash - amount;
-      const creditor =
-        creditorId !== null ? playersRef.current.find((p) => p.id === creditorId) : null;
-
-      const nextPlayers = commitPlayers((prev) =>
-        prev.map((p) => {
-          if (p.id === player.id) return { ...p, cash: updatedPayerCash };
-          if (creditorId !== null && p.id === creditorId) {
-            return { ...p, cash: p.cash + amount };
-          }
-          return p;
-        })
-      );
-      commitProperties(nextProps);
-      const nextMods = clearDisownedModifiers(boardModifiersRef.current, nextProps);
-      commitBoardModifiers(nextMods);
-
-      soundEngine.playCashPay();
-      if (soldCount > 0) {
-        addLog(
-          `${player.name} bán ${soldCount} bất động sản cho Ngân hàng (+${formatBusinessTourCompact(totalRefund)} hoàn trả 100%) và thanh toán đủ ${formatBusinessTourCompact(amount)} (${reason})!`,
-          player.color,
-          'positive'
-        );
-      } else {
-        addLog(
-          `${player.name} đã thanh toán đủ khoản nợ ${formatBusinessTourCompact(amount)} (${reason})!`,
-          player.color,
-          'positive'
-        );
-      }
-
-      if (creditor && creditor.isBot) {
-        triggerBotQuip(
-          buildBotRentCollectedQuipPayload(
-            { ...creditor, cash: creditor.cash + amount },
-            player.name,
-            player.position,
-            amount,
-            nextProps
-          )
-        );
-      } else if (player.isBot && amount >= MIN_BIG_RENT_FOR_QUIP) {
-        triggerBotQuip(
-          buildBotPenaltyQuipPayload(
-            { ...player, cash: updatedPayerCash },
-            reason,
-            amount,
-            creditor?.name
-          )
-        );
-      }
-
-      commitPendingDebt(null);
-      setShowAssetsModal(false);
-
-      if (checkAndTriggerMatchVictory(nextPlayers, nextProps)) {
-        return;
-      }
-
-      if (advanceAfterQueuedDebtOffline()) {
-        return;
-      }
-
-      const updatedPayer = nextPlayers.find((p) => p.id === player.id);
-      if (
-        originTileIndex !== undefined &&
-        creditorId !== null &&
-        updatedPayer &&
-        canBuyoutProperty(
-          updatedPayer,
-          originTileIndex,
-          nextProps,
-          nextMods,
-          nextPlayers,
-          matchModeRef.current
-        ).allowed
-      ) {
-        ensureTurnClockFloor(18);
-        commitTurnPhase('BUYOUT_DECISION');
-        return;
-      }
-
-      completeTurnAfterAction(updatedPayer);
-    },
-    [
-      addLog,
-      advanceAfterQueuedDebtOffline,
-      checkAndTriggerMatchVictory,
-      commitBoardModifiers,
-      commitPendingDebt,
-      commitPlayers,
-      commitProperties,
-      commitTurnPhase,
-      completeTurnAfterAction,
-      online.sendGameAction,
-      submitOnlineDecision,
-      triggerBotQuip,
-    ]
-  );
-
-  const handleDeclareBankruptcy = useCallback(() => {
-    if (isOnlineMatchRef.current) {
-      if (
-        isActivelyControlledByMeRef.current &&
-        viewTurnPhaseRef.current === 'DEBT_RESOLUTION' &&
-        submitOnlineDecision()
-      ) {
-        online.sendGameAction({ kind: 'DECLARE_BANKRUPTCY' });
-      }
-      return;
-    }
-    if (turnPhaseRef.current !== 'DEBT_RESOLUTION') return;
-    const activeDebt = pendingDebtRef.current;
-    const player =
-      (activeDebt?.debtorId !== undefined
-        ? playersRef.current.find((p) => p.id === activeDebt.debtorId)
-        : undefined) ?? playersRef.current[activeIdxRef.current];
-    if (!player) return;
-
-    executePlayerBankruptcyOffline(
-      player,
-      activeDebt?.creditorId ?? null,
-      activeDebt?.reason
-    );
-  }, [executePlayerBankruptcyOffline, online.sendGameAction, submitOnlineDecision]);
 
   /* ==========================================
    * SMART BOT AI AUTOMATED TURN CHOREOGRAPHY
@@ -5310,6 +4228,14 @@ export default function App() {
     void handleRollDice(selectedDiceChoiceRef.current);
   }, [handleRollDice]);
 
+  const handleDockRerollDice = useCallback(() => {
+    void handleRerollDice();
+  }, [handleRerollDice]);
+
+  const handleDockConfirmRollMove = useCallback(() => {
+    void handleConfirmRollMove();
+  }, [handleConfirmRollMove]);
+
   const handleSelectDiceChoice = useCallback((choice: TacticalDiceChoice) => {
     selectedDiceChoiceRef.current = choice;
     setSelectedDiceChoice(choice);
@@ -5888,8 +4814,8 @@ export default function App() {
             disable3dTaunts={disable3dTaunts}
             onRollDice={handleDockRollDice}
             onSelectDiceChoice={handleSelectDiceChoice}
-            onRerollDice={() => void handleRerollDice()}
-            onConfirmRollMove={() => void handleConfirmRollMove()}
+            onRerollDice={handleDockRerollDice}
+            onConfirmRollMove={handleDockConfirmRollMove}
             onReclaimControl={online.reclaimControl}
             onPayJailFine={handlePayJailFine}
             onUseJailCard={handleUseJailCard}

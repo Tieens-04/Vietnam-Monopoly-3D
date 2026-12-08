@@ -577,11 +577,14 @@ test('World Tour restricts targets to unowned/own tiles, Start landing only pays
   }
 });
 
-test('Insufficient cash skips BuyDecisionModal; 0-property debt auto-bankrupts; Bankruptcy vs opponent pays full liquidated assets', async () => {
+test('Insufficient cash skips BuyDecisionModal; solvent voluntary bankruptcy is blocked; debt resolution settles cleanly', async () => {
   const latestByClient = new Map<string, ServerToClientMessage>();
+  const errors: Array<{ clientId: string; code: string; message: string }> = [];
   const record = (clientId: string, msg: ServerToClientMessage) => {
     if (msg.type === 'ROOM_JOINED' || msg.type === 'ROOM_SNAPSHOT') {
       latestByClient.set(clientId, msg);
+    } else if (msg.type === 'ERROR') {
+      errors.push({ clientId, code: msg.code, message: msg.message });
     }
   };
 
@@ -697,7 +700,8 @@ test('Insufficient cash skips BuyDecisionModal; 0-property debt auto-bankrupts; 
     if (!beforeBankruptcy || beforeBankruptcy.type !== 'ROOM_SNAPSHOT') return;
     const p1CashBefore = beforeBankruptcy.snapshot.match!.players[0].cash;
 
-    // T6 P2 -> 7 lands on P1's Hotel ★ -> enters DEBT_RESOLUTION -> declares bankruptcy
+    // T6 P2 -> 7 lands on P1's Hotel ★ -> enters DEBT_RESOLUTION -> solvent voluntary bankruptcy is BLOCKED (CANNOT_BANKRUPT),
+    // then P2 settles debt via SELL_AND_PAY_DEBT (tile 23 Hải Phòng 650K -> pays 500K + keeps 150K change)!
     manager.handleClientMessage('c2', { type: 'GAME_ACTION', action: { kind: 'ROLL_DICE' } });
     await flushMicrotasks(12);
     manager.handleClientMessage('c2', {
@@ -706,15 +710,116 @@ test('Insufficient cash skips BuyDecisionModal; 0-property debt auto-bankrupts; 
     });
     await flushMicrotasks(8);
 
-    const afterBankruptcy = latestByClient.get('c1');
-    assert.equal(afterBankruptcy?.type, 'ROOM_SNAPSHOT');
-    if (!afterBankruptcy || afterBankruptcy.type !== 'ROOM_SNAPSHOT') return;
-    // P2 had 180K cash + (360K + 650K + 950K + 160K = 2,120K real estate) = 2,300K total liquidated payout!
+    const afterSolventAttempt = latestByClient.get('c1');
+    assert.equal(afterSolventAttempt?.type, 'ROOM_SNAPSHOT');
+    assert.equal(
+      (afterSolventAttempt as Extract<ServerToClientMessage, { type: 'ROOM_SNAPSHOT' }>).snapshot.match!
+        .turnPhase,
+      'DEBT_RESOLUTION'
+    );
+    assert.ok(errors.some((e) => e.clientId === 'c2' && e.code === 'CANNOT_BANKRUPT'));
+
+    manager.handleClientMessage('c2', {
+      type: 'GAME_ACTION',
+      action: { kind: 'SELL_AND_PAY_DEBT', tileIndicesToSell: [23] },
+    });
+    await flushMicrotasks(8);
+
+    const afterDebtPaid = latestByClient.get('c1');
+    assert.equal(afterDebtPaid?.type, 'ROOM_SNAPSHOT');
+    if (!afterDebtPaid || afterDebtPaid.type !== 'ROOM_SNAPSHOT') return;
+    assert.equal(afterDebtPaid.snapshot.status, 'playing');
+    assert.equal(afterDebtPaid.snapshot.match!.players[0].cash, p1CashBefore + 500_000);
+    assert.equal(afterDebtPaid.snapshot.match!.players[1].cash, 180_000 + 650_000 - 500_000);
+    assert.equal(afterDebtPaid.snapshot.match!.properties[23].ownerId, null);
+    assert.equal(afterDebtPaid.snapshot.match!.properties[11].ownerId, 1);
+    assert.equal(afterDebtPaid.snapshot.match!.properties[31].ownerId, 1);
+  } finally {
+    manager.dispose();
+  }
+});
+
+test('CRITICAL-03: Insolvent debtor CAN declare bankruptcy and pays liquidated payout capped at debtAmount while solvent debtor gets CANNOT_BANKRUPT', async () => {
+  const latestByClient = new Map<string, ServerToClientMessage>();
+  const errors: Array<{ clientId: string; code: string; message: string }> = [];
+  const record = (clientId: string, msg: ServerToClientMessage) => {
+    if (msg.type === 'ROOM_JOINED' || msg.type === 'ROOM_SNAPSHOT') {
+      latestByClient.set(clientId, msg);
+    } else if (msg.type === 'ERROR') {
+      errors.push({ clientId, code: msg.code, message: msg.message });
+    }
+  };
+
+  let nextDice: [number, number] = [3, 4];
+  const manager = new OnlineRoomManager(record, {
+    timingScale: 0,
+    enableTickInterval: false,
+    diceRng: () => nextDice,
+  });
+
+  try {
+    manager.handleClientMessage('c1', {
+      type: 'CREATE_ROOM',
+      playerName: 'P1',
+      tokenType: 'car',
+      maxPlayers: 2,
+      startingCash: 2_000_000,
+      fillBots: false,
+    });
+    const created = latestByClient.get('c1') as Extract<ServerToClientMessage, { type: 'ROOM_JOINED' }>;
+    manager.handleClientMessage('c2', {
+      type: 'JOIN_ROOM',
+      roomCode: created.roomCode,
+      playerName: 'P2',
+      tokenType: 'yacht',
+    });
+    markAllGuestsReady(manager, ['c2']);
+    manager.handleClientMessage('c1', { type: 'START_MATCH' });
+
+    const roomsMap = (manager as unknown as {
+      rooms: Map<
+        string,
+        {
+          match: {
+            players: Array<{ cash: number; position: number }>;
+            properties: Record<number, { tileIndex: number; ownerId: number | null; level: number }>;
+          };
+        }
+      >;
+    }).rooms;
+    const internalMatch = roomsMap.get(created.roomCode)!.match;
+
+    // P1 owns Hội An lv3 (500K rent) at pos 7
+    internalMatch.properties[7] = { tileIndex: 7, ownerId: 0, level: 3 };
+    const p1CashBefore = internalMatch.players[0].cash;
+
+    // P1 moves off 0->3 (skips), leaving turn to P2
+    nextDice = [1, 2]; // tile 3 Đà Lạt
+    manager.handleClientMessage('c1', { type: 'GAME_ACTION', action: { kind: 'ROLL_DICE' } });
+    await flushMicrotasks(12);
+    manager.handleClientMessage('c1', { type: 'GAME_ACTION', action: { kind: 'SKIP_BUY' } });
+    await flushMicrotasks(8);
+
+    // P2 has 180K cash + Sa Pa (tile 2, 60K) = 240K total wealth < 500K rent!
+    internalMatch.players[1].cash = 180_000;
+    internalMatch.properties[2] = { tileIndex: 2, ownerId: 1, level: 0 };
+
+    nextDice = [3, 4]; // P2 lands on 7 Hội An -> owes 500K (> 240K wealth)
+    manager.handleClientMessage('c2', { type: 'GAME_ACTION', action: { kind: 'ROLL_DICE' } });
+    await flushMicrotasks(12);
+
+    manager.handleClientMessage('c2', {
+      type: 'GAME_ACTION',
+      action: { kind: 'DECLARE_BANKRUPTCY' },
+    });
+    await flushMicrotasks(8);
+
+    const afterBankruptcy = latestByClient.get('c1') as Extract<ServerToClientMessage, { type: 'ROOM_SNAPSHOT' }>;
     assert.equal(afterBankruptcy.snapshot.status, 'gameover');
-    assert.equal(afterBankruptcy.snapshot.match!.players[0].cash, p1CashBefore + 2_300_000);
-    assert.equal(afterBankruptcy.snapshot.match!.properties[11].ownerId, null);
-    assert.equal(afterBankruptcy.snapshot.match!.properties[23].ownerId, null);
-    assert.equal(afterBankruptcy.snapshot.match!.properties[31].ownerId, null);
+    assert.equal(afterBankruptcy.snapshot.match!.players[1].bankrupt, true);
+    assert.equal(afterBankruptcy.snapshot.match!.players[0].cash, p1CashBefore + 240_000);
+    assert.equal(afterBankruptcy.snapshot.match!.properties[2].ownerId, null);
+    assert.deepEqual(errors, []);
   } finally {
     manager.dispose();
   }
@@ -1952,22 +2057,34 @@ test('BUG-14: ch-10 queues >= 2 simultaneous property-owning debtors, settles SE
     assert.equal(debt2Snap.snapshot.match?.players[1].cash, 10_000 + 50_000 - 25_000);
     assert.equal(debt2Snap.snapshot.match?.players[0].cash, 525_000);
 
-    // Second debtor (P3) settles via DECLARE_BANKRUPTCY -> pays 5K + 70K = 75K to P1 and restores P1 turn + doublesStreak=2
+    // Second debtor (P3) owns Đà Lạt (70K) + 5K cash = 75K >= 25K debt -> voluntary DECLARE_BANKRUPTCY is blocked (CANNOT_BANKRUPT),
+    // then P3 settles via SELL_AND_PAY_DEBT (tile 3) -> pays 25K to P1 and restores P1 turn + doublesStreak=2
     manager.handleClientMessage('c3', {
       type: 'GAME_ACTION',
       action: { kind: 'DECLARE_BANKRUPTCY' },
     });
     await flushMicrotasks(8);
+    assert.ok(errors.some((e) => e.clientId === 'c3' && e.code === 'CANNOT_BANKRUPT'));
+
+    manager.handleClientMessage('c3', {
+      type: 'GAME_ACTION',
+      action: { kind: 'SELL_AND_PAY_DEBT', tileIndicesToSell: [3] },
+    });
+    await flushMicrotasks(8);
 
     const restoredSnap = latestByClient.get('c1') as Extract<ServerToClientMessage, { type: 'ROOM_SNAPSHOT' }>;
-    assert.equal(restoredSnap.snapshot.match?.players[2].bankrupt, true);
+    assert.equal(restoredSnap.snapshot.match?.players[2].bankrupt, false);
+    assert.equal(restoredSnap.snapshot.match?.players[2].cash, 5_000 + 70_000 - 25_000);
     assert.equal(restoredSnap.snapshot.match?.properties[3].ownerId, null);
     assert.equal(restoredSnap.snapshot.match?.pendingDebt, null);
-    assert.equal(restoredSnap.snapshot.match?.players[0].cash, 525_000 + 75_000);
+    assert.equal(restoredSnap.snapshot.match?.players[0].cash, 525_000 + 25_000);
     assert.equal(restoredSnap.snapshot.match?.activePlayerIndex, 0);
     assert.equal(restoredSnap.snapshot.match?.turnPhase, 'AWAIT_ROLL');
     assert.equal(restoredSnap.snapshot.match?.players[0].doublesStreak, 2);
-    assert.deepEqual(errors, []);
+    assert.deepEqual(
+      errors.filter((e) => e.code !== 'CANNOT_BANKRUPT'),
+      []
+    );
   } finally {
     manager.dispose();
   }
@@ -3890,21 +4007,33 @@ test('Chat channel security: TEAM chat stays isolated in TEAMS_2V2 across live e
       text: 'Đội 0 bàn chiến thuật sảnh chờ',
     });
 
-    // UPDATE_VOICE_STATE toggles micEnabled in participants snapshot
+    // UPDATE_VOICE_STATE broadcasts lightweight VOICE_STATE_CHANGED delta without full ROOM_SNAPSHOT
+    const c2Join = (allByClient.get('c2') || []).find((m) => m.type === 'ROOM_JOINED');
+    assert.equal(c2Join?.type, 'ROOM_JOINED');
+    if (!c2Join || c2Join.type !== 'ROOM_JOINED') return;
     manager.handleClientMessage('c2', {
       type: 'UPDATE_VOICE_STATE',
       micEnabled: true,
     });
-    const c0SnapAfterMic = latestByClient.get('c0');
-    assert.equal(c0SnapAfterMic?.type, 'ROOM_SNAPSHOT');
-    if (!c0SnapAfterMic || c0SnapAfterMic.type !== 'ROOM_SNAPSHOT') return;
-    assert.equal(
-      c0SnapAfterMic.snapshot.participants.find((p) => p.seatIndex === 2)?.micEnabled,
-      true
+    const c0VoiceMsg = (allByClient.get('c0') || []).find(
+      (m) => m.type === 'VOICE_STATE_CHANGED'
     );
+    assert.deepEqual(c0VoiceMsg, {
+      type: 'VOICE_STATE_CHANGED',
+      participantId: c2Join.yourParticipantId,
+      micEnabled: true,
+    });
+    // No-op when mic state is unchanged -> no duplicate VOICE_STATE_CHANGED emitted
+    const c0VoiceCountBefore = (allByClient.get('c0') || []).filter(
+      (m) => m.type === 'VOICE_STATE_CHANGED'
+    ).length;
+    manager.handleClientMessage('c2', {
+      type: 'UPDATE_VOICE_STATE',
+      micEnabled: true,
+    });
     assert.equal(
-      c0SnapAfterMic.snapshot.participants.find((p) => p.seatIndex === 1)?.micEnabled,
-      false
+      (allByClient.get('c0') || []).filter((m) => m.type === 'VOICE_STATE_CHANGED').length,
+      c0VoiceCountBefore
     );
 
     // Start 2v2 match
@@ -4342,20 +4471,19 @@ test('RECONNECT_ROOM resets micEnabled to false on active-session replacement an
       tokenType: 'yacht',
     });
 
-    // Enable mic on Tab 1 ('c1')
+    // Enable mic on Tab 1 ('c1') -> emits lightweight VOICE_STATE_CHANGED delta
     manager.handleClientMessage('c1', {
       type: 'UPDATE_VOICE_STATE',
       micEnabled: true,
     });
-    const c2SnapWithMicOn = latestByClient.get('c2');
-    assert.equal(c2SnapWithMicOn?.type, 'ROOM_SNAPSHOT');
-    if (!c2SnapWithMicOn || c2SnapWithMicOn.type !== 'ROOM_SNAPSHOT') return;
-    assert.equal(
-      c2SnapWithMicOn.snapshot.participants.find(
-        (p) => p.participantId === c1Join.yourParticipantId
-      )?.micEnabled,
-      true
+    const c2VoiceWithMicOn = (allByClient.get('c2') || []).find(
+      (m) => m.type === 'VOICE_STATE_CHANGED'
     );
+    assert.deepEqual(c2VoiceWithMicOn, {
+      type: 'VOICE_STATE_CHANGED',
+      participantId: c1Join.yourParticipantId,
+      micEnabled: true,
+    });
 
     // Tab 2 ('c1-tab2') takes over active session via RECONNECT_ROOM before Tab 1 closes
     manager.handleClientMessage('c1-tab2', {
@@ -5664,17 +5792,17 @@ test('Spectator admission & cap 4: admits up to 4 spectators in playing/full lob
       assert.equal(s5Err.code, 'ROOM_FULL');
     }
 
-    // Spectator toggles mic ON, disconnects, reconnects -> keeps participantId & resets micEnabled=false
+    // Spectator toggles mic ON (emits VOICE_STATE_CHANGED), disconnects, reconnects -> keeps participantId & resets micEnabled=false
     manager.handleClientMessage('s1', { type: 'UPDATE_VOICE_STATE', micEnabled: true });
-    const withMicOn = latestByClient.get('p1');
-    assert.equal(withMicOn?.type, 'ROOM_SNAPSHOT');
-    if (withMicOn?.type === 'ROOM_SNAPSHOT') {
-      assert.equal(
-        withMicOn.snapshot.spectators.find((s) => s.participantId === specJoinInfos[0].participantId)
-          ?.micEnabled,
-        true
-      );
-    }
+    const specVoiceOn = (allByClient.get('p1') || []).find(
+      (m) =>
+        m.type === 'VOICE_STATE_CHANGED' && m.participantId === specJoinInfos[0].participantId
+    );
+    assert.deepEqual(specVoiceOn, {
+      type: 'VOICE_STATE_CHANGED',
+      participantId: specJoinInfos[0].participantId,
+      micEnabled: true,
+    });
     manager.handleDisconnect('s1');
     manager.handleClientMessage('s1-re', {
       type: 'RECONNECT_ROOM',

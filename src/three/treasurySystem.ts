@@ -675,6 +675,13 @@ export function createTreasurySystem(
     bullion: [],
     chip: [],
   };
+  const staticUnitCounts: Record<VaultMeshCategory, number> = {
+    bill: 0,
+    coin: 0,
+    bullion: 0,
+    chip: 0,
+  };
+  const allTrays = [...playerTrays, bankTray];
 
   const activeFlights: FlyingCurrencyParticle[] = [];
   let lastVaultSignature = '';
@@ -700,10 +707,10 @@ export function createTreasurySystem(
     style: CurrencyStyleId,
     activePlayerIndex = 0
   ) => {
-    staticUnits.bill.length = 0;
-    staticUnits.coin.length = 0;
-    staticUnits.bullion.length = 0;
-    staticUnits.chip.length = 0;
+    staticUnitCounts.bill = 0;
+    staticUnitCounts.coin = 0;
+    staticUnitCounts.bullion = 0;
+    staticUnitCounts.chip = 0;
 
     const appendTrayUnits = (
       slotIdx: number,
@@ -727,12 +734,20 @@ export function createTreasurySystem(
         _scale.set(1, 1, 1);
         _unitLocalMat.compose(_pos, _quat, _scale);
 
-        const worldMat = new THREE.Matrix4().multiplyMatrices(_trayMat, _unitLocalMat);
-        staticUnits[u.meshCategory].push({
-          matrix: worldMat,
-          color: new THREE.Color(u.colorHex),
-          flutterPhase: (idx * 0.77 + (slotIdx + 2) * 1.3) % (Math.PI * 2),
-        });
+        const catPool = staticUnits[u.meshCategory];
+        const cursorIdx = staticUnitCounts[u.meshCategory]++;
+        let slotItem = catPool[cursorIdx];
+        if (!slotItem) {
+          slotItem = {
+            matrix: new THREE.Matrix4(),
+            color: new THREE.Color(),
+            flutterPhase: 0,
+          };
+          catPool[cursorIdx] = slotItem;
+        }
+        slotItem.matrix.multiplyMatrices(_trayMat, _unitLocalMat);
+        slotItem.color.set(u.colorHex);
+        slotItem.flutterPhase = (idx * 0.77 + (slotIdx + 2) * 1.3) % (Math.PI * 2);
       });
     };
 
@@ -989,9 +1004,10 @@ export function createTreasurySystem(
     for (const cat of categories) {
       const mesh = pools[cat];
       const statics = staticUnits[cat];
+      const staticCount = staticUnitCounts[cat];
       let cursor = 0;
 
-      for (let i = 0; i < statics.length && cursor < MAX_INSTANCES_PER_POOL; i++) {
+      for (let i = 0; i < staticCount && cursor < MAX_INSTANCES_PER_POOL; i++) {
         const st = statics[i];
         mesh.setMatrixAt(cursor, st.matrix);
         mesh.setColorAt(cursor, st.color);
@@ -1077,7 +1093,6 @@ export function createTreasurySystem(
 
     // 1. Advance damped spring physics on Vault Trays when outgoing/incoming cash strikes them
     let anyTrayMoved = false;
-    const allTrays = [...playerTrays, bankTray];
     for (const tr of allTrays) {
       if (Math.abs(tr.recoilOffset) > 0.0004 || Math.abs(tr.recoilVelocity) > 0.0004) {
         const springK = 150;
@@ -1146,7 +1161,7 @@ export function createTreasurySystem(
     ) {
       return true;
     }
-    for (const tr of [...playerTrays, bankTray]) {
+    for (const tr of allTrays) {
       if (
         Math.abs(tr.recoilOffset) > 0.0004 ||
         Math.abs(tr.recoilVelocity) > 0.0004
@@ -1180,7 +1195,7 @@ export function createTreasurySystem(
       im.receiveShadow = wantShadows;
     }
 
-    for (const tr of [...playerTrays, bankTray]) {
+    for (const tr of allTrays) {
       tr.root.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           if (obj.userData.canCastShadow) obj.castShadow = wantShadows;

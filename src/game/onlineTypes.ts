@@ -403,6 +403,11 @@ export type ServerToClientMessage =
       fromParticipantId: string;
       signal: RtcSignalPayload;
     }
+  | {
+      type: 'VOICE_STATE_CHANGED';
+      participantId: string;
+      micEnabled: boolean;
+    }
   | { type: 'LEFT_ROOM' }
   | {
       type: 'ERROR';

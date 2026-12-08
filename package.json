@@ -8,13 +8,16 @@
   },
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build",
+    "build:client": "vite build",
+    "build:server": "esbuild src/server/appServer.ts --bundle --platform=node --format=esm --packages=external --outfile=server.js",
+    "build": "npm run build:client && npm run build:server",
     "start": "node server.js",
     "preview": "vite preview",
     "clean": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('server.js',{force:true})\"",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/game/*.test.ts src/three/*.test.ts src/server/*.test.ts src/utils/*.test.ts",
-    "test:e2e": "playwright test --headed"
+    "test:e2e": "playwright test --headed",
+    "test:e2e:ci": "playwright test"
   },
   "dependencies": {
     "@fontsource/be-vietnam-pro": "^5.3.0",

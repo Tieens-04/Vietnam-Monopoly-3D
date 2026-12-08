@@ -2618,19 +2618,51 @@ export function applyEarthquakeToTile(
 }
 
 /**
+ * Checks whether a debtor is genuinely insolvent and allowed to declare bankruptcy.
+ * Returns `false` if there is no pending debt, the player is already bankrupt,
+ * or selling owned real estate can cover the debt (`computeOptimalAutoSale(...).sufficient`).
+ */
+export function canPlayerDeclareBankruptcy(
+  player: PlayerState,
+  pendingDebt: PendingDebt | null,
+  properties: Record<number, PropertyState>,
+  boardModifiers?: MatchBoardModifiers,
+  players?: PlayerState[],
+  matchMode: MatchMode = 'FFA'
+): boolean {
+  if (!pendingDebt || player.bankrupt) return false;
+  const cashNeeded = Math.max(0, pendingDebt.amount - Math.max(0, player.cash));
+  if (cashNeeded <= 0) return false;
+  const plan = computeOptimalAutoSale(
+    player.id,
+    cashNeeded,
+    properties,
+    boardModifiers,
+    players,
+    matchMode
+  );
+  return !plan.sufficient;
+}
+
+/**
  * In Business Tour, when a player declares bankruptcy due to an opponent's rent (`creditorId !== null`),
  * all their properties return unowned to the Bank while the creditor collects 100% of their remaining
- * cash PLUS 100% of the liquidated real estate value!
+ * cash PLUS 100% of the liquidated real estate value (capped at `debtAmount` when provided).
  */
 export function calculateBankruptcyCreditorPayout(
   bankruptPlayer: PlayerState,
   creditorId: number | null,
-  properties: Record<number, PropertyState>
+  properties: Record<number, PropertyState>,
+  debtAmount?: number
 ): number {
   if (creditorId === null) return 0;
   const leftoverCash = Math.max(0, bankruptPlayer.cash);
   const liquidatedAssets = calculateTotalRealEstateValue(bankruptPlayer.id, properties);
-  return leftoverCash + liquidatedAssets;
+  const rawTotal = leftoverCash + liquidatedAssets;
+  if (typeof debtAmount === 'number' && Number.isFinite(debtAmount)) {
+    return Math.min(rawTotal, Math.max(0, debtAmount));
+  }
+  return rawTotal;
 }
 
 /**

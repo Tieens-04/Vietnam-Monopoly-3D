@@ -1622,22 +1622,6 @@ export function createCardDeckTopTexture(
   return tex;
 }
 
-export function createBoulevardRoadTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const S = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = S;
-  canvas.height = S;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#F4F5F7';
-  ctx.fillRect(0, 0, S, S);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.generateMipmaps = false;
-  tex.minFilter = THREE.LinearFilter;
-  tex.anisotropy = maxAnisotropy;
-  return tex;
-}
-
 /**
  * Creates 6 high-saturation Glossy Hot-Pink (#FF2975 -> #C2185B) 3D Clearcoat PBR dice face materials
  * with spherical recessed pip bump maps matching DICE_BOX_FACE_VALUES: [2, 5, 1, 6, 3, 4].

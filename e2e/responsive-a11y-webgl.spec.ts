@@ -1240,4 +1240,39 @@ test.describe('Responsive Layouts, Accessibility, WebGL & Audio Fault Safety', (
       await touchContext.close();
     }
   });
+
+  test('Phase 2 WebGL Resilience: recovers cleanly from WEBGL_lose_context -> restoreContext on quality=high', async ({
+    page,
+  }) => {
+    const errors = attachZeroErrorGuard(page);
+    await page.goto('/?autostart=1&players=2&hotseat=1&quality=high&dice=1-2');
+    await expect(page.locator('body')).toHaveAttribute('data-state', 'playing');
+
+    const canvas = page.locator('canvas').first();
+    await expect(canvas).toBeVisible();
+
+    const lostAndRestored = await page.evaluate(async () => {
+      const el = document.querySelector('canvas');
+      if (!el) return { supported: false };
+      const gl =
+        (el.getContext('webgl2') as WebGL2RenderingContext | null) ??
+        (el.getContext('webgl') as WebGLRenderingContext | null);
+      const ext = gl?.getExtension('WEBGL_lose_context');
+      if (!ext) return { supported: false };
+      ext.loseContext();
+      await new Promise((r) => setTimeout(r, 150));
+      ext.restoreContext();
+      await new Promise((r) => setTimeout(r, 250));
+      return { supported: true, contextLost: gl?.isContextLost() ?? false };
+    });
+
+    if (lostAndRestored.supported) {
+      expect(lostAndRestored.contextLost).toBe(false);
+    }
+
+    // Verify board still accepts gameplay input after WebGL restore
+    await page.getByTestId('bt-roll-dice-btn').click();
+    await expect(page.getByTestId('buy-decision-modal')).toBeVisible();
+    expect(errors).toEqual([]);
+  });
 });

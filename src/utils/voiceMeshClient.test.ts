@@ -1353,3 +1353,127 @@ test('Idle recvonly/inactive SDP stops Chrome renegotiation storm while preservi
   }
 });
 
+test('Phase 2 Voice Hardening: drops stray ICE and stale offers for unknown or removed peers without creating zombie RTCPeerConnections', async () => {
+  const pcs: MockRTCPeerConnection[] = [];
+  const client = new VoiceMeshClient({
+    myParticipantId: 'p_0001',
+    sendSignal: () => {},
+    isSecureContext: true,
+    createPeerConnection: (cfg) => {
+      const pc = new MockRTCPeerConnection(cfg);
+      pcs.push(pc);
+      return pc;
+    },
+  });
+
+  try {
+    // 1. Stray ICE for unknown peer before syncPeers does NOT create a peer
+    await client.handleSignal('p_stranger', {
+      kind: 'ice',
+      candidate: { candidate: 'candidate:stranger', sdpMid: '0', sdpMLineIndex: 0 },
+    });
+    assert.equal(pcs.length, 0);
+    assert.deepEqual(client.getSnapshot().peers, {});
+
+    // 2. Peer joins via syncPeers, then leaves via syncPeers([])
+    client.syncPeers(['p_0002']);
+    assert.equal(pcs.length, 1);
+    client.syncPeers([]);
+    assert.equal(pcs[0].closed, true);
+
+    // 3. Late ICE and stale offer from removed peer p_0002 are ignored without resurrecting a zombie peer
+    await client.handleSignal('p_0002', {
+      kind: 'ice',
+      candidate: { candidate: 'candidate:late', sdpMid: '0', sdpMLineIndex: 0 },
+    });
+    await client.handleSignal('p_0002', {
+      kind: 'offer',
+      sdp: 'stale-offer-after-leave',
+    });
+    assert.equal(pcs.length, 1);
+    assert.deepEqual(client.getSnapshot().peers, {});
+  } finally {
+    client.dispose();
+  }
+});
+
+test('Phase 2 Voice Glare Fix: adopts remote associated transceiver and sets unassociated local transceiver inactive without calling stop()', async () => {
+  const pcs: MockRTCPeerConnection[] = [];
+  let stopCalls = 0;
+  let remoteTrackReplaced = false;
+  let remoteSenderTrack: { id?: string; kind: string; enabled: boolean; readyState?: string } | null = null;
+
+  const client = new VoiceMeshClient({
+    myParticipantId: 'p_0001',
+    sendSignal: () => {},
+    isSecureContext: true,
+    createPeerConnection: (cfg) => {
+      const pc = new MockRTCPeerConnection(cfg);
+      const origAddTransceiver = pc.addTransceiver.bind(pc);
+      pc.addTransceiver = (trackOrKind, init) => {
+        const tr = origAddTransceiver(trackOrKind, init) as unknown as {
+          mid?: string | null;
+          direction: RTCRtpTransceiverDirection;
+          sender: { track?: unknown; replaceTrack?: (t: unknown) => Promise<void> };
+          stop?: () => void;
+        };
+        tr.mid = null;
+        tr.stop = () => {
+          stopCalls += 1;
+        };
+        return tr as never;
+      };
+      const origSetRemote = pc.setRemoteDescription.bind(pc);
+      pc.setRemoteDescription = async (desc) => {
+        await origSetRemote(desc);
+        if (desc.type === 'offer') {
+          pc.transceivers.push({
+            mid: '0',
+            direction: 'recvonly',
+            sender: {
+              get track() {
+                return remoteSenderTrack;
+              },
+              async replaceTrack(track: typeof remoteSenderTrack) {
+                remoteSenderTrack = track;
+                remoteTrackReplaced = Boolean(track);
+              },
+            },
+            receiver: { track: createMockTrack() },
+          } as never);
+        }
+      };
+      pcs.push(pc);
+      return pc;
+    },
+    getUserMedia: async () => createMockStream([createMockTrack()]),
+  });
+
+  try {
+    client.syncPeers(['p_0002']);
+    await pcs[0].onnegotiationneeded?.();
+    assert.equal(pcs[0].signalingState, 'have-local-offer');
+
+    // Simulate Chromium glare: local unassociated transceiver still has mid=null after rollback
+    const localTransceiver = pcs[0].transceivers[0] as unknown as {
+      mid?: string | null;
+      direction: string;
+    };
+    localTransceiver.mid = null;
+
+    await client.handleSignal('p_0002', {
+      kind: 'offer',
+      sdp: 'remote-glare-offer',
+    });
+
+    assert.equal(stopCalls, 0);
+    assert.equal(localTransceiver.direction, 'inactive');
+
+    // Enabling mic afterward must attach track to the adopted remote transceiver (mid='0')
+    await client.toggleMic();
+    assert.equal(remoteTrackReplaced, true);
+  } finally {
+    client.dispose();
+  }
+});
+

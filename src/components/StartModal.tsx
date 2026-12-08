@@ -288,13 +288,13 @@ export const StartModal: React.FC<StartModalProps> = ({
         className="w-full max-w-5xl shrink-0 my-auto bt-casual-modal rounded-[24px] animate-pop-in flex flex-col max-h-[calc(100dvh-1.25rem)] sm:max-h-[calc(100dvh-2rem)]"
       >
         {/* Deep Slate Ink Lobby Header */}
-        <div className="bt-lobby-compact-header shrink-0 bt-header-sky rounded-t-[22px] px-4 sm:px-6 py-2 sm:py-2.5 flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+        <div className="bt-lobby-compact-header shrink-0 bt-header-sky rounded-t-[22px] px-3 sm:px-6 py-2 sm:py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2.5 gap-y-1.5">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-[200px] flex-1">
             <BusinessTourCrestSvg />
             <div className="min-w-0">
               <h1
                 id="start-modal-title"
-                className="font-display text-base sm:text-xl md:text-[22px] font-black uppercase tracking-wide text-white leading-tight"
+                className="font-display text-[15px] sm:text-xl md:text-[22px] font-black uppercase tracking-wide text-white leading-tight"
                 style={{ textWrap: 'balance' }}
               >
                 Cờ Tỷ Phú Việt Nam 3D
@@ -309,7 +309,7 @@ export const StartModal: React.FC<StartModalProps> = ({
             </div>
           </div>
 
-          <div className="shrink-0 flex items-center gap-1.5">
+          <div className="shrink-0 flex items-center gap-1.5 ml-auto">
             {onOpenAccountShop && (
               <button
                 type="button"

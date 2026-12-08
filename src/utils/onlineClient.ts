@@ -8,6 +8,7 @@ import {
   OnlineRoomSnapshot,
   OnlineVisualEvent,
   RoomChatMessage,
+  RoomParticipantSummary,
   RtcSignalPayload,
   ServerToClientMessage,
   TilePingIntent,
@@ -306,6 +307,23 @@ export function useOnlineMultiplayer(
 
       if (msg.type === 'RTC_SIGNAL') {
         onRtcSignalRef.current?.(msg.fromParticipantId, msg.signal);
+        return;
+      }
+
+      if (msg.type === 'VOICE_STATE_CHANGED') {
+        const prevSnap = roomSnapshotRef.current;
+        if (!prevSnap) return;
+        const patchList = (list: RoomParticipantSummary[]): RoomParticipantSummary[] =>
+          list.map((p) =>
+            p.participantId === msg.participantId ? { ...p, micEnabled: msg.micEnabled } : p
+          );
+        const nextSnap: OnlineRoomSnapshot = {
+          ...prevSnap,
+          participants: patchList(prevSnap.participants),
+          spectators: patchList(prevSnap.spectators),
+        };
+        roomSnapshotRef.current = nextSnap;
+        setRoomSnapshot(nextSnap);
         return;
       }
 

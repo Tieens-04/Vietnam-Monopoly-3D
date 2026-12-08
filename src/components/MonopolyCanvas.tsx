@@ -266,10 +266,6 @@ const _camActiveHopInput: CameraDirectorHopInput = {
 const _camTilePosScratch: CameraPoint2 = { x: 0, z: 0 };
 const _daySunPos = new THREE.Vector3(15, 27, 13);
 const _nightMoonPos = new THREE.Vector3(-12, 24, 14);
-const _dayOceanColor = new THREE.Color(0xdcf0ff);
-const _nightOceanColor = new THREE.Color(0x111c3d);
-const _dayIslandColor = new THREE.Color(0xffffff);
-const _nightIslandColor = new THREE.Color(0x334155);
 const _dayLawnColor = new THREE.Color(0xffffff);
 const _nightLawnColor = new THREE.Color(0x528a39);
 
@@ -1219,25 +1215,6 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         return true;
       };
 
-      let webglContextLost = false;
-      const handleContextLost = (e: Event) => {
-        e.preventDefault();
-        webglContextLost = true;
-      };
-      const handleContextRestored = () => {
-        if (disposed) return;
-        webglContextLost = false;
-        animationDirector.fastForwardAll();
-        shadowMapDirty = true;
-        occludedBackdropDirty = true;
-        requestRender(true);
-      };
-      renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
-      renderer.domElement.addEventListener(
-        'webglcontextrestored',
-        handleContextRestored
-      );
-
       let envRT: THREE.WebGLRenderTarget | null = null;
       const ensureEnvironmentMap = (): THREE.Texture => {
         if (!envRT) {
@@ -1255,6 +1232,35 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       } else {
         scene.environment = null;
       }
+
+      let webglContextLost = false;
+      const handleContextLost = (e: Event) => {
+        e.preventDefault();
+        webglContextLost = true;
+      };
+      const handleContextRestored = () => {
+        if (disposed) return;
+        webglContextLost = false;
+        if (envRT) {
+          envRT.dispose();
+          envRT = null;
+        }
+        scene.environment = currentProfile.useEnvironmentMap
+          ? ensureEnvironmentMap()
+          : null;
+        disposePostProcessing();
+        aoCacheDirty = true;
+        transparentListDirty = true;
+        animationDirector.fastForwardAll();
+        shadowMapDirty = true;
+        occludedBackdropDirty = true;
+        requestRender(true);
+      };
+      renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.addEventListener(
+        'webglcontextrestored',
+        handleContextRestored
+      );
 
       // Bright, low-contrast global illumination (HemisphereLight + soft DirectionalLight)
       const hemiLight = new THREE.HemisphereLight(0xeef8ff, 0xffe9f2, 0.88);
@@ -2393,12 +2399,6 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
             : 0;
           renderer.toneMappingExposure = lightState.exposure;
 
-          nightPalette.oceanMat.color
-            .copy(_dayOceanColor)
-            .lerp(_nightOceanColor, currentNightFactor);
-          nightPalette.islandMat.color
-            .copy(_dayIslandColor)
-            .lerp(_nightIslandColor, currentNightFactor);
           nightPalette.lawnMat.color
             .copy(_dayLawnColor)
             .lerp(_nightLawnColor, currentNightFactor);
@@ -3809,22 +3809,22 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
             const disposeObjMat = (m: THREE.Material) => {
               if (m.userData?.sharedStatic || disposedMats.has(m)) return;
               disposedMats.add(m);
-              const stdMat = m as THREE.MeshStandardMaterial;
-              if (
-                stdMat.map &&
-                !stdMat.map.userData?.sharedStatic &&
-                !disposedTexs.has(stdMat.map)
-              ) {
-                disposedTexs.add(stdMat.map);
-                stdMat.map.dispose();
-              }
-              if (
-                stdMat.bumpMap &&
-                !stdMat.bumpMap.userData?.sharedStatic &&
-                !disposedTexs.has(stdMat.bumpMap)
-              ) {
-                disposedTexs.add(stdMat.bumpMap);
-                stdMat.bumpMap.dispose();
+              const matWithMaps = m as THREE.MeshPhysicalMaterial;
+              const texSlots = [
+                matWithMaps.map,
+                matWithMaps.bumpMap,
+                matWithMaps.normalMap,
+                matWithMaps.roughnessMap,
+                matWithMaps.metalnessMap,
+                matWithMaps.emissiveMap,
+                matWithMaps.aoMap,
+                matWithMaps.alphaMap,
+              ];
+              for (const tex of texSlots) {
+                if (tex && !tex.userData?.sharedStatic && !disposedTexs.has(tex)) {
+                  disposedTexs.add(tex);
+                  tex.dispose();
+                }
               }
               m.dispose();
             };
@@ -3858,7 +3858,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         sharedBoxGeoCache.clear();
         woodBump.dispose();
         tilePaperBump.dispose();
-        nightPalette.tokenHeadlightMat.dispose();
+        nightPalette.dispose();
         envRT?.dispose();
         webglContextLost = true;
         try {

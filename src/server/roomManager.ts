@@ -32,6 +32,13 @@ import {
   TokenArchetype,
 } from '../game/onlineTypes';
 import {
+  type MatchCoreState,
+  type MatchEngineAction,
+  type MatchEngineSoundKey,
+  type MatchReduceResult,
+  reduceMatchAction,
+} from '../game/matchEngine';
+import {
   computePostMatchAwards,
   createEmptyPlayerMatchStats,
 } from '../game/postMatchAwards';
@@ -59,6 +66,7 @@ import {
   calculatePropertyInvestedValue,
   calculateTaxAmount,
   canBuyoutProperty,
+  canPlayerDeclareBankruptcy,
   canUpgradeProperty,
   clearDisownedModifiers,
   clearTileOutage,
@@ -974,6 +982,19 @@ export class OnlineRoomManager {
           yourPlayerId: null,
           snapshot: this.buildRoomSnapshot(room, s.participantId),
         });
+      }
+    }
+  }
+
+  private broadcastMessageToRoom(room: RoomRecord, msg: ServerToClientMessage): void {
+    for (const h of room.humans) {
+      if (h.connected && h.clientId && !h.explicitlyLeft) {
+        this.sendMessage(h.clientId, msg);
+      }
+    }
+    for (const s of room.spectators) {
+      if (s.connected && s.clientId) {
+        this.sendMessage(s.clientId, msg);
       }
     }
   }
@@ -2774,13 +2795,26 @@ export class OnlineRoomManager {
     }
 
     if (msg.type === 'UPDATE_VOICE_STATE') {
+      const nextMic = Boolean(msg.micEnabled);
+      let participantId: string;
+      let prevMic: boolean;
       if (participant.kind === 'human') {
         if (participant.seat.explicitlyLeft) return;
-        participant.seat.micEnabled = Boolean(msg.micEnabled);
+        participantId = participant.seat.participantId;
+        prevMic = participant.seat.micEnabled;
+        if (prevMic === nextMic) return;
+        participant.seat.micEnabled = nextMic;
       } else {
-        participant.spectator.micEnabled = Boolean(msg.micEnabled);
+        participantId = participant.spectator.participantId;
+        prevMic = participant.spectator.micEnabled;
+        if (prevMic === nextMic) return;
+        participant.spectator.micEnabled = nextMic;
       }
-      this.broadcastSnapshot(room);
+      this.broadcastMessageToRoom(room, {
+        type: 'VOICE_STATE_CHANGED',
+        participantId,
+        micEnabled: nextMic,
+      });
       return;
     }
 
@@ -3458,6 +3492,146 @@ export class OnlineRoomManager {
     }
   }
 
+  private toMatchCoreState(match: MatchRecord): MatchCoreState {
+    return {
+      players: match.players,
+      properties: match.properties,
+      boardModifiers: match.boardModifiers,
+      matchMode: match.matchMode,
+      activePlayerIndex: match.activePlayerIndex,
+      turnPhase: match.turnPhase,
+      turnCount: match.turnCount,
+      pendingDebt: match.pendingDebt,
+      pendingDebtQueue: match.pendingDebtQueue,
+      debtReturnToPlayerIndex: match.debtReturnToPlayerIndex,
+      pendingTacticalCard: match.pendingTacticalCard,
+      isFreeChampionship: match.isFreeChampionship,
+      matchWinnerResult: match.matchWinnerResult,
+    };
+  }
+
+  private mapEngineSoundToOnline(effect: MatchEngineSoundKey): OnlineSoundEffect | null {
+    switch (effect) {
+      case 'cashPay':
+      case 'cardDraw':
+      case 'buyProperty':
+      case 'buildHouse':
+      case 'auctionGavel':
+      case 'jailAlert':
+        return effect;
+      default:
+        return null;
+    }
+  }
+
+  private applyMatchEngineOutcome(
+    room: RoomRecord,
+    result: Extract<MatchReduceResult, { ok: true }>
+  ): void {
+    const match = room.match;
+    if (!match) return;
+
+    // Preserve PlayerState object references held by active bot closures or test harnesses
+    if (
+      match.players.length === result.state.players.length &&
+      match.players.every((p, idx) => p.id === result.state.players[idx].id)
+    ) {
+      for (let i = 0; i < match.players.length; i += 1) {
+        Object.assign(match.players[i], result.state.players[i]);
+      }
+    } else {
+      match.players = result.state.players;
+    }
+    match.properties = result.state.properties;
+    match.boardModifiers = result.state.boardModifiers;
+    match.activePlayerIndex = result.state.activePlayerIndex;
+    match.turnPhase = result.state.turnPhase;
+    match.turnCount = result.state.turnCount;
+    match.pendingDebt = result.state.pendingDebt;
+    match.pendingDebtQueue = result.state.pendingDebtQueue;
+    match.debtReturnToPlayerIndex = result.state.debtReturnToPlayerIndex;
+    match.pendingTacticalCard = result.state.pendingTacticalCard;
+    match.isFreeChampionship = result.state.isFreeChampionship;
+    match.matchWinnerResult = result.state.matchWinnerResult;
+    if (result.revisionBumped) {
+      match.decisionRevision += 1;
+    }
+
+    for (const ev of result.events) {
+      switch (ev.kind) {
+        case 'LOG':
+          if (ev.audience !== 'offline') {
+            this.addLog(room, ev.text, ev.playerColor, ev.tone);
+          }
+          break;
+        case 'SOUND':
+          if (ev.audience !== 'offline') {
+            const onlineSound = this.mapEngineSoundToOnline(ev.effect);
+            if (onlineSound) {
+              this.emitSound(room, onlineSound, ev.level);
+            }
+          }
+          break;
+        case 'STAT_SABOTAGE':
+          this.getOrInitPlayerStats(match, ev.playerId).sabotageCount += 1;
+          break;
+        case 'STAT_RENT_PAID':
+          this.recordRentPaymentStats(match, ev.payerId, ev.creditorId, ev.amount);
+          break;
+        case 'BOT_QUIP':
+          this.triggerBotQuip(room, ev.payload);
+          break;
+        case 'RESET_TURN_CLOCK':
+          match.turnTimeLeft = ev.seconds;
+          break;
+        case 'ENSURE_TURN_CLOCK_FLOOR':
+          this.ensureSubPhaseTimeFloor(match, ev.minSeconds);
+          break;
+        case 'MATCH_VICTORY':
+          this.finalizeMatchGameOver(room, ev.result);
+          return;
+        default:
+          break;
+      }
+    }
+
+    this.broadcastSnapshot(room);
+    this.scheduleBotTurnIfNeeded(room);
+  }
+
+  private runMatchEngineAction(
+    room: RoomRecord,
+    action: MatchEngineAction,
+    clientId?: string
+  ): boolean {
+    const match = room.match;
+    if (!match) return false;
+    const result = reduceMatchAction(this.toMatchCoreState(match), action);
+    if (!result.ok) {
+      if (clientId) {
+        this.sendError(
+          clientId,
+          result.code,
+          result.code === 'INVALID_STATE'
+            ? 'Trạng thái lượt vừa thay đổi, vui lòng thử lại.'
+            : result.reason
+        );
+        return false;
+      }
+      if (action.kind === 'CONFIRM_BUYOUT' || action.kind === 'CONFIRM_CHAMPIONSHIP') {
+        if (action.kind === 'CONFIRM_CHAMPIONSHIP') {
+          match.isFreeChampionship = false;
+        }
+        this.completeTurnAfterAction(room, match.players[match.activePlayerIndex]);
+        return true;
+      }
+      return false;
+    }
+
+    this.applyMatchEngineOutcome(room, result);
+    return true;
+  }
+
   private executeAction(room: RoomRecord, action: OnlineGameAction, clientId?: string): boolean {
     const match = room.match;
     if (!match || room.status !== 'playing') {
@@ -3536,101 +3710,46 @@ export class OnlineRoomManager {
         return true;
 
       case 'PAY_JAIL_FINE':
-        if (match.turnPhase !== 'AWAIT_ROLL') return rejectInvalidState();
-        if (!activePlayer.inJail || activePlayer.cash < JAIL_FINE) {
-          if (clientId) {
-            this.sendError(clientId, 'INVALID_ACTION', 'Không thể nộp phạt rời Đảo Hoang lúc này.');
-          }
-          return false;
-        }
-        activePlayer.cash -= JAIL_FINE;
-        activePlayer.inJail = false;
-        activePlayer.jailTurns = 0;
-        activePlayer.doublesStreak = 0;
-        match.decisionRevision += 1;
-        this.emitSound(room, 'cashPay');
-        this.addLog(
-          room,
-          `${activePlayer.name} nộp phạt ${formatBusinessTourCompact(JAIL_FINE)} để rời khỏi Đảo Hoang ngay lập tức.`,
-          activePlayer.color,
-          'highlight'
-        );
-        if (activePlayer.isBot) {
-          this.triggerBotQuip(
-            room,
-            buildBotPenaltyQuipPayload(activePlayer, 'Tiền chuộc rời Đảo Hoang', JAIL_FINE)
-          );
-        }
-        this.broadcastSnapshot(room);
-        this.scheduleBotTurnIfNeeded(room);
-        return true;
+        return this.runMatchEngineAction(room, { kind: 'PAY_JAIL_FINE' }, clientId);
 
       case 'USE_JAIL_CARD':
-        if (match.turnPhase !== 'AWAIT_ROLL') return rejectInvalidState();
-        if (!activePlayer.inJail || activePlayer.jailFreeCards <= 0) {
-          if (clientId) {
-            this.sendError(clientId, 'INVALID_ACTION', 'Không thể dùng Thẻ Thoát Đảo lúc này.');
-          }
-          return false;
-        }
-        activePlayer.jailFreeCards -= 1;
-        activePlayer.inJail = false;
-        activePlayer.jailTurns = 0;
-        activePlayer.doublesStreak = 0;
-        match.decisionRevision += 1;
-        this.emitSound(room, 'cardDraw');
-        this.addLog(
-          room,
-          `${activePlayer.name} sử dụng Thẻ Thoát Đảo để rời Đảo Hoang!`,
-          activePlayer.color,
-          'positive'
-        );
-        this.broadcastSnapshot(room);
-        this.scheduleBotTurnIfNeeded(room);
-        return true;
+        return this.runMatchEngineAction(room, { kind: 'USE_JAIL_CARD' }, clientId);
 
       case 'BUY_PROPERTY':
-        if (match.turnPhase !== 'BUY_DECISION') return rejectInvalidState();
-        return this.performBuyProperty(room, action.initialLevel, clientId);
+        return this.runMatchEngineAction(
+          room,
+          { kind: 'BUY_PROPERTY', initialLevel: action.initialLevel },
+          clientId
+        );
 
       case 'SKIP_BUY':
-        if (match.turnPhase !== 'BUY_DECISION') return rejectInvalidState();
-        this.addLog(
-          room,
-          `${activePlayer.name} bỏ qua cơ hội mua ${BOARD_TILES[activePlayer.position]?.name || ''}.`,
-          activePlayer.color
-        );
-        this.completeTurnAfterAction(room, activePlayer);
-        return true;
+        return this.runMatchEngineAction(room, { kind: 'SKIP_BUY' }, clientId);
 
       case 'UPGRADE_PROPERTY':
-        if (match.turnPhase !== 'UPGRADE_DECISION') return rejectInvalidState();
-        return this.performOnTileUpgrade(room, action.targetLevel, clientId);
+        return this.runMatchEngineAction(
+          room,
+          { kind: 'UPGRADE_PROPERTY', targetLevel: action.targetLevel },
+          clientId
+        );
 
       case 'SKIP_UPGRADE':
-        if (match.turnPhase !== 'UPGRADE_DECISION') return rejectInvalidState();
-        this.completeTurnAfterAction(room, activePlayer);
-        return true;
+        return this.runMatchEngineAction(room, { kind: 'SKIP_UPGRADE' }, clientId);
 
       case 'CONFIRM_BUYOUT':
-        if (match.turnPhase !== 'BUYOUT_DECISION') return rejectInvalidState();
-        return this.performConfirmBuyout(room, clientId);
+        return this.runMatchEngineAction(room, { kind: 'CONFIRM_BUYOUT' }, clientId);
 
       case 'SKIP_BUYOUT':
-        if (match.turnPhase !== 'BUYOUT_DECISION') return rejectInvalidState();
-        this.completeTurnAfterAction(room, activePlayer);
-        return true;
+        return this.runMatchEngineAction(room, { kind: 'SKIP_BUYOUT' }, clientId);
 
       case 'CONFIRM_CHAMPIONSHIP':
-        if (match.turnPhase !== 'CHAMPIONSHIP_SELECTION') return rejectInvalidState();
-        return this.performConfirmChampionship(room, action.targetTile, clientId);
+        return this.runMatchEngineAction(
+          room,
+          { kind: 'CONFIRM_CHAMPIONSHIP', targetTile: action.targetTile },
+          clientId
+        );
 
       case 'SKIP_CHAMPIONSHIP':
-        if (match.turnPhase !== 'CHAMPIONSHIP_SELECTION') return rejectInvalidState();
-        match.isFreeChampionship = false;
-        this.addLog(room, `${activePlayer.name} bỏ qua quyền đăng cai Cúp Quốc Gia.`, activePlayer.color);
-        this.completeTurnAfterAction(room, activePlayer);
-        return true;
+        return this.runMatchEngineAction(room, { kind: 'SKIP_CHAMPIONSHIP' }, clientId);
 
       case 'SELECT_WORLD_TOUR': {
         if (match.turnPhase !== 'WORLD_TOUR') return rejectInvalidState();
@@ -3664,9 +3783,7 @@ export class OnlineRoomManager {
       }
 
       case 'SKIP_WORLD_TOUR':
-        if (match.turnPhase !== 'WORLD_TOUR') return rejectInvalidState();
-        this.performSkipWorldTour(room);
-        return true;
+        return this.runMatchEngineAction(room, { kind: 'SKIP_WORLD_TOUR' }, clientId);
 
       case 'CONFIRM_CARD':
         if (match.turnPhase !== 'CARD_REVEAL' || !match.drawnCard) return rejectInvalidState();
@@ -3674,28 +3791,24 @@ export class OnlineRoomManager {
         return true;
 
       case 'APPLY_TACTICAL_CARD':
-        if (match.turnPhase !== 'CARD_TARGET_SELECTION' || !match.pendingTacticalCard) {
-          return rejectInvalidState();
-        }
-        return this.performApplyTacticalCard(room, action.targetTile, clientId);
+        return this.runMatchEngineAction(
+          room,
+          { kind: 'APPLY_TACTICAL_CARD', targetTile: action.targetTile },
+          clientId
+        );
 
       case 'SKIP_TACTICAL_CARD':
-        if (match.turnPhase !== 'CARD_TARGET_SELECTION') return rejectInvalidState();
-        match.pendingTacticalCard = null;
-        this.addLog(room, `${activePlayer.name} bỏ qua tác động của thẻ chiến thuật.`, activePlayer.color);
-        this.completeTurnAfterAction(room, activePlayer);
-        return true;
+        return this.runMatchEngineAction(room, { kind: 'SKIP_TACTICAL_CARD' }, clientId);
 
       case 'SELL_AND_PAY_DEBT':
-        if (match.turnPhase !== 'DEBT_RESOLUTION' || !match.pendingDebt) {
-          return rejectInvalidState();
-        }
-        return this.performSellAndPayDebt(room, action.tileIndicesToSell, clientId);
+        return this.runMatchEngineAction(
+          room,
+          { kind: 'SELL_AND_PAY_DEBT', tileIndicesToSell: action.tileIndicesToSell },
+          clientId
+        );
 
       case 'DECLARE_BANKRUPTCY':
-        if (match.turnPhase !== 'DEBT_RESOLUTION') return rejectInvalidState();
-        this.performDeclareBankruptcy(room);
-        return true;
+        return this.runMatchEngineAction(room, { kind: 'DECLARE_BANKRUPTCY' }, clientId);
 
       default:
         if (clientId) {
@@ -4332,234 +4445,8 @@ export class OnlineRoomManager {
     this.scheduleBotTurnIfNeeded(room);
   }
 
-  private performBuyProperty(
-    room: RoomRecord,
-    requestedInitialLevel: number,
-    clientId?: string
-  ): boolean {
-    const match = room.match;
-    if (!match) return false;
-    const player = match.players[match.activePlayerIndex];
-    const tile = BOARD_TILES[player.position];
-    if (!tile) {
-      this.completeTurnAfterAction(room, player);
-      return true;
-    }
-
-    const buyCheck = validateInitialPropertyPurchase(
-      player,
-      tile.index,
-      requestedInitialLevel
-    );
-    if (!buyCheck.allowed) {
-      if (clientId) {
-        this.sendError(
-          clientId,
-          'INVALID_ACTION',
-          buyCheck.reason || 'Không thể mua bất động sản theo mức đã chọn.'
-        );
-      }
-      return false;
-    }
-    const { safeLevel, totalCost } = buyCheck;
-
-    player.cash -= totalCost;
-    match.properties[tile.index] = {
-      tileIndex: tile.index,
-      ownerId: player.id,
-      level: safeLevel,
-    };
-
-    if (safeLevel > 0) {
-      this.emitSound(room, 'buildHouse', safeLevel);
-    } else {
-      this.emitSound(room, 'buyProperty');
-    }
-
-    const compactCost = formatBusinessTourCompact(totalCost);
-    this.addLog(
-      room,
-      safeLevel > 0
-        ? `${player.name} mua ${tile.name} và xây ngay Nhà Cấp ${safeLevel} (-${compactCost})!`
-        : `${player.name} mua thành công ${tile.name} với giá ${compactCost}!`,
-      player.color,
-      'positive'
-    );
-
-    if (player.isBot) {
-      this.triggerBotQuip(
-        room,
-        buildBotBuyQuipPayload(player, tile.index, totalCost, match.properties, 'DIRECT')
-      );
-    }
-
-    this.completeTurnAfterAction(room, player);
-    return true;
-  }
-
-  private performOnTileUpgrade(
-    room: RoomRecord,
-    targetLevel: number,
-    clientId?: string
-  ): boolean {
-    const match = room.match;
-    if (!match) return false;
-    const player = match.players[match.activePlayerIndex];
-    const tileIndex = player.position;
-    const prop = match.properties[tileIndex];
-
-    if (!isValidUpgradeTargetLevel(targetLevel, prop?.level ?? -1)) {
-      if (clientId) {
-        this.sendError(clientId, 'INVALID_ACTION', 'Cấp độ nâng cấp không hợp lệ.');
-      }
-      return false;
-    }
-
-    const check = canUpgradeProperty(player, tileIndex, match.properties, {
-      isOnTileLanding: true,
-      targetLevel,
-    });
-    if (!check.allowed) {
-      if (clientId) {
-        this.sendError(clientId, 'INVALID_ACTION', check.reason || 'Không thể nâng cấp lên cấp này.');
-      }
-      return false;
-    }
-
-    player.cash -= check.cost;
-    match.properties[tileIndex] = {
-      ...match.properties[tileIndex],
-      level: targetLevel,
-    };
-    this.emitSound(room, 'buildHouse', targetLevel);
-
-    const tile = BOARD_TILES[tileIndex];
-    const compactCost = formatBusinessTourCompact(check.cost);
-    this.addLog(
-      room,
-      targetLevel === 4
-        ? `${player.name} nâng cấp ${tile.name} lên KHÁCH SẠN BIỂU TƯỢNG (Cấp 4 ★ · Miễn mua lại, -${compactCost})!`
-        : `${player.name} nâng cấp ${tile.name} lên Nhà Cấp ${targetLevel} (-${compactCost}).`,
-      player.color,
-      'positive'
-    );
-    this.completeTurnAfterAction(room, player);
-    return true;
-  }
-
-  private performConfirmBuyout(room: RoomRecord, clientId?: string): boolean {
-    const match = room.match;
-    if (!match) return false;
-    const buyer = match.players[match.activePlayerIndex];
-    const tileIndex = buyer.position;
-    const prop = match.properties[tileIndex];
-    const check = canBuyoutProperty(
-      buyer,
-      tileIndex,
-      match.properties,
-      match.boardModifiers,
-      match.players,
-      match.matchMode
-    );
-    if (!check.allowed || !prop || prop.ownerId === null) {
-      if (clientId) {
-        this.sendError(
-          clientId,
-          'INVALID_ACTION',
-          check.reason || 'Không thể mua lại bất động sản này lúc này.'
-        );
-        return false;
-      }
-      this.completeTurnAfterAction(room, buyer);
-      return true;
-    }
-
-    const prevOwner = match.players.find((p) => p.id === prop.ownerId);
-    buyer.cash -= check.cost;
-    if (prevOwner) prevOwner.cash += check.cost;
-    match.properties[tileIndex] = { ...prop, ownerId: buyer.id };
-    this.getOrInitPlayerStats(match, buyer.id).sabotageCount += 1;
-
-    this.emitSound(room, 'auctionGavel');
-    const tile = BOARD_TILES[tileIndex];
-    this.addLog(
-      room,
-      `${buyer.name} chi ${formatBusinessTourCompact(check.cost)} (2×) THÂU TÓM ĐÔ THỊ ${tile.name} từ ${prevOwner?.name || 'đối thủ'}!`,
-      buyer.color,
-      'highlight'
-    );
-
-    if (buyer.isBot) {
-      this.triggerBotQuip(
-        room,
-        buildBotBuyQuipPayload(buyer, tileIndex, check.cost, match.properties, 'BUYOUT')
-      );
-    }
-
-    this.completeTurnAfterAction(room, buyer);
-    return true;
-  }
-
-  private performConfirmChampionship(
-    room: RoomRecord,
-    targetTile: number,
-    clientId?: string
-  ): boolean {
-    const match = room.match;
-    if (!match) return false;
-    const player = match.players[match.activePlayerIndex];
-    const champCheck = validateChampionshipHostSelection(
-      player,
-      targetTile,
-      match.properties,
-      match.isFreeChampionship
-    );
-    if (!champCheck.allowed) {
-      if (clientId) {
-        this.sendError(
-          clientId,
-          'INVALID_ACTION',
-          champCheck.reason || 'Không thể đăng cai Cúp Quốc Gia tại ô này.'
-        );
-        return false;
-      }
-      match.isFreeChampionship = false;
-      this.completeTurnAfterAction(room, player);
-      return true;
-    }
-    const prop = match.properties[targetTile];
-    const tile = BOARD_TILES[targetTile];
-    const fee = champCheck.fee;
-
-    player.cash -= fee;
-    match.boardModifiers = applyChampionshipHost(match.boardModifiers, targetTile);
-    match.isFreeChampionship = false;
-    if (fee > 0) this.emitSound(room, 'cashPay');
-    this.emitSound(room, 'buildHouse', prop.level + 1);
-    this.addLog(
-      room,
-      `🏆 ${player.name} đăng cai Cúp Quốc Gia tại ${tile.name} (${match.boardModifiers.championshipMultiplier}× tiền thuê${fee > 0 ? `, phí -${formatBusinessTourCompact(fee)}` : ', miễn phí'})!`,
-      player.color,
-      'highlight'
-    );
-    this.completeTurnAfterAction(room, player);
-    return true;
-  }
-
   private performSkipWorldTour(room: RoomRecord): void {
-    const match = room.match;
-    if (!match) return;
-    const player = match.players[match.activePlayerIndex];
-    player.pendingWorldTour = false;
-    this.addLog(
-      room,
-      `${player.name} bỏ qua chuyến bay Du Lịch Xuyên Việt và đổ xúc xắc như thường.`,
-      player.color
-    );
-    this.setTurnPhase(match, 'AWAIT_ROLL');
-    this.ensureSubPhaseTimeFloor(match, 18);
-    this.broadcastSnapshot(room);
-    this.scheduleBotTurnIfNeeded(room);
+    this.runMatchEngineAction(room, { kind: 'SKIP_WORLD_TOUR' });
   }
 
   private async performWorldTour(
@@ -4889,440 +4776,15 @@ export class OnlineRoomManager {
     }
   }
 
-  private performApplyTacticalCard(
-    room: RoomRecord,
-    targetTile: number,
-    clientId?: string
-  ): boolean {
-    const match = room.match;
-    if (!match || !match.pendingTacticalCard) return false;
-    if (!isValidTileIndex(targetTile)) {
-      if (clientId) {
-        this.sendError(clientId, 'INVALID_ACTION', 'Ô mục tiêu thẻ chiến thuật không hợp lệ.');
-      }
-      return false;
-    }
-    const player = match.players[match.activePlayerIndex];
-    const kind = match.pendingTacticalCard;
-
-    const validTargets = getValidTacticalCardTargets(
-      kind,
-      player.id,
-      match.properties,
-      match.boardModifiers,
-      match.players,
-      match.matchMode
-    );
-    if (!validTargets.includes(targetTile)) {
-      if (clientId) {
-        this.sendError(clientId, 'INVALID_ACTION', 'Không thể áp dụng thẻ chiến thuật lên ô này.');
-      }
-      return false;
-    }
-
-    const tile = BOARD_TILES[targetTile];
-    match.pendingTacticalCard = null;
-
-    if (kind === 'SHIELD_CITY') {
-      match.boardModifiers = applyShieldToTile(targetTile, match.boardModifiers);
-      this.emitSound(room, 'buildHouse', 4);
-      this.addLog(
-        room,
-        `🛡️ ${player.name} dựng Khiên Bảo Hộ tại ${tile.name} (miễn nhiễm Mua đứt 2× & chặn 1 đòn tấn công)!`,
-        player.color,
-        'positive'
-      );
-      this.completeTurnAfterAction(room, player);
-      return true;
-    }
-
-    if (kind === 'POWER_OUTAGE') {
-      const res = applyPowerOutageToTile(targetTile, match.properties, match.boardModifiers);
-      match.boardModifiers = res.nextModifiers;
-      this.getOrInitPlayerStats(match, player.id).sabotageCount += 1;
-      if (res.blockedByShield) {
-        this.emitSound(room, 'cardDraw');
-        this.addLog(
-          room,
-          `🛡️ Khiên Bảo Hộ tại ${tile.name} đã chặn đứng đòn Mất Điện của ${player.name} (Khiên đã tiêu hao)!`,
-          player.color,
-          'highlight'
-        );
-      } else {
-        this.emitSound(room, 'jailAlert');
-        this.addLog(
-          room,
-          `⚡ ${player.name} kích hoạt Sự Cố Mất Điện tại ${tile.name} — tiền thuê về 0K trong lần ghé tiếp theo!`,
-          player.color,
-          'highlight'
-        );
-      }
-      this.completeTurnAfterAction(room, player);
-      return true;
-    }
-
-    // EARTHQUAKE
-    const eq = applyEarthquakeToTile(targetTile, match.properties, match.boardModifiers);
-    match.properties = eq.nextProperties;
-    match.boardModifiers = eq.nextModifiers;
-    this.getOrInitPlayerStats(match, player.id).sabotageCount += 1;
-    if (eq.blockedByShield) {
-      this.emitSound(room, 'cardDraw');
-      this.addLog(
-        room,
-        `🛡️ Khiên Bảo Hộ tại ${tile.name} đã chặn đứng Địa Chấn của ${player.name} (Khiên đã tiêu hao)!`,
-        player.color,
-        'highlight'
-      );
-    } else if (eq.destroyedToBank) {
-      this.emitSound(room, 'jailAlert');
-      this.addLog(
-        room,
-        `🌋 Địa Chấn Thương Trường từ ${player.name} san phẳng khu đất trống ${tile.name} trở về Ngân hàng!`,
-        player.color,
-        'highlight'
-      );
-    } else {
-      this.emitSound(room, 'jailAlert');
-      this.addLog(
-        room,
-        `🌋 Địa Chấn Thương Trường từ ${player.name} hạ ${tile.name} xuống còn ${eq.newLevel === 0 ? 'Đất trống' : `Nhà Cấp ${eq.newLevel}`}!`,
-        player.color,
-        'highlight'
-      );
-    }
-    this.completeTurnAfterAction(room, player);
-    return true;
-  }
-
-  private advanceAfterQueuedDebt(room: RoomRecord): boolean {
-    const match = room.match;
-    if (!match) return false;
-    if (match.debtReturnToPlayerIndex === null && match.pendingDebtQueue.length === 0) {
-      return false;
-    }
-
-    while (match.pendingDebtQueue.length > 0) {
-      const nextDebt = match.pendingDebtQueue.shift()!;
-      const debtorIdx = match.players.findIndex(
-        (p) => p.id === nextDebt.debtorId && !p.bankrupt
-      );
-      if (debtorIdx < 0) continue;
-      const debtor = match.players[debtorIdx];
-      const creditor =
-        nextDebt.creditorId !== null
-          ? match.players.find((p) => p.id === nextDebt.creditorId && !p.bankrupt) || null
-          : null;
-      if (nextDebt.creditorId !== null && !creditor) continue;
-
-      if (debtor.cash >= nextDebt.amount) {
-        debtor.cash -= nextDebt.amount;
-        if (creditor) {
-          creditor.cash += nextDebt.amount;
-          if (nextDebt.originTileIndex !== undefined) {
-            this.recordRentPaymentStats(match, debtor.id, creditor.id, nextDebt.amount);
-          }
-        }
-        this.emitSound(room, 'cashPay');
-        this.addLog(
-          room,
-          `${debtor.name} thanh toán đủ ${formatBusinessTourCompact(nextDebt.amount)} (${nextDebt.reason}).`,
-          debtor.color,
-          'positive'
-        );
-        continue;
-      }
-
-      const ownedCount = Object.values(match.properties).filter(
-        (pr) => pr.ownerId === debtor.id
-      ).length;
-      if (ownedCount === 0) {
-        const payout = calculateBankruptcyCreditorPayout(
-          debtor,
-          nextDebt.creditorId,
-          match.properties
-        );
-        debtor.cash = 0;
-        debtor.bankrupt = true;
-        debtor.inJail = false;
-        debtor.jailTurns = 0;
-        debtor.doublesStreak = 0;
-        debtor.pendingWorldTour = false;
-        if (creditor) {
-          creditor.cash += payout;
-          if (nextDebt.originTileIndex !== undefined && payout > 0) {
-            this.recordRentPaymentStats(match, debtor.id, creditor.id, payout);
-          }
-        }
-        this.addLog(
-          room,
-          `💸 ${debtor.name} không đủ ${formatBusinessTourCompact(nextDebt.amount)} (${nextDebt.reason}) và không còn BĐS — tự động phá sản!`,
-          debtor.color,
-          'negative'
-        );
-        if (this.checkVictory(room)) return true;
-        continue;
-      }
-
-      match.activePlayerIndex = debtorIdx;
-      match.pendingDebt = nextDebt;
-      this.setTurnPhase(match, 'DEBT_RESOLUTION');
-      this.ensureSubPhaseTimeFloor(match, 25);
-      this.addLog(
-        room,
-        `${debtor.name} thiếu tiền mặt để trả ${formatBusinessTourCompact(nextDebt.amount)} (${nextDebt.reason}) — cần bán tài sản hoặc phá sản!`,
-        debtor.color,
-        'negative'
-      );
-      this.broadcastSnapshot(room);
-      this.scheduleBotTurnIfNeeded(room);
-      return true;
-    }
-
-    const returnIdx = match.debtReturnToPlayerIndex;
-    match.debtReturnToPlayerIndex = null;
-    match.pendingDebt = null;
-    if (returnIdx !== null && match.players[returnIdx] && !match.players[returnIdx].bankrupt) {
-      match.activePlayerIndex = returnIdx;
-      this.completeTurnAfterAction(room, match.players[returnIdx]);
-    } else {
-      this.advanceToNextPlayerTurn(room);
-    }
-    return true;
-  }
-
-  private performSellAndPayDebt(
-    room: RoomRecord,
-    tileIndicesToSell: number[],
-    clientId?: string
-  ): boolean {
-    const match = room.match;
-    if (!match || !match.pendingDebt) return false;
-    if (
-      !Array.isArray(tileIndicesToSell) ||
-      !tileIndicesToSell.every((n) => isValidTileIndex(n))
-    ) {
-      if (clientId) {
-        this.sendError(clientId, 'INVALID_ACTION', 'Danh sách bất động sản bán không hợp lệ.');
-      }
-      return false;
-    }
-
-    const player = match.players[match.activePlayerIndex];
-
-    const uniqueTiles = Array.from(new Set(tileIndicesToSell));
-    let totalRefund = 0;
-    let soldCount = 0;
-    const previewProps: Record<number, PropertyState> = { ...match.properties };
-
-    for (const tileIdx of uniqueTiles) {
-      const prop = previewProps[tileIdx];
-      if (!prop || prop.ownerId !== player.id) continue;
-      totalRefund += calculatePropertyInvestedValue(tileIdx, prop.level);
-      previewProps[tileIdx] = { tileIndex: tileIdx, ownerId: null, level: 0 };
-      soldCount += 1;
-    }
-
-    const { amount, creditorId, reason, originTileIndex } = match.pendingDebt;
-    const availableCash = Math.max(0, player.cash) + totalRefund;
-    if (availableCash < amount) {
-      if (clientId) {
-        this.sendError(clientId, 'INVALID_ACTION', 'Số tiền bán tài sản chưa đủ để thanh toán khoản nợ.');
-      }
-      return false;
-    }
-
-    match.properties = previewProps;
-    match.boardModifiers = clearDisownedModifiers(match.boardModifiers, previewProps);
-    player.cash = availableCash - amount;
-
-    const creditor =
-      creditorId !== null ? match.players.find((p) => p.id === creditorId) || null : null;
-    if (creditor) {
-      creditor.cash += amount;
-      if (originTileIndex !== undefined) {
-        this.recordRentPaymentStats(match, player.id, creditor.id, amount);
-      }
-    }
-
-    this.emitSound(room, 'cashPay');
-    if (soldCount > 0) {
-      this.addLog(
-        room,
-        `${player.name} bán ${soldCount} bất động sản cho Ngân hàng (+${formatBusinessTourCompact(totalRefund)} hoàn trả 100%) và thanh toán đủ ${formatBusinessTourCompact(amount)} (${reason})!`,
-        player.color,
-        'positive'
-      );
-    } else {
-      this.addLog(
-        room,
-        `${player.name} đã thanh toán đủ khoản nợ ${formatBusinessTourCompact(amount)} (${reason})!`,
-        player.color,
-        'positive'
-      );
-    }
-
-    if (creditor && creditor.isBot) {
-      this.triggerBotQuip(
-        room,
-        buildBotRentCollectedQuipPayload(creditor, player.name, player.position, amount, previewProps)
-      );
-    } else if (player.isBot && amount >= MIN_BIG_RENT_FOR_QUIP) {
-      this.triggerBotQuip(
-        room,
-        buildBotPenaltyQuipPayload(player, reason, amount, creditor?.name)
-      );
-    }
-
-    match.pendingDebt = null;
-
-    if (this.checkVictory(room)) return true;
-    if (this.advanceAfterQueuedDebt(room)) return true;
-
-    if (
-      originTileIndex !== undefined &&
-      creditorId !== null &&
-      canBuyoutProperty(
-        player,
-        originTileIndex,
-        match.properties,
-        match.boardModifiers,
-        match.players,
-        match.matchMode
-      ).allowed
-    ) {
-      this.setTurnPhase(match, 'BUYOUT_DECISION');
-      this.ensureSubPhaseTimeFloor(match, 18);
-      this.broadcastSnapshot(room);
-      this.scheduleBotTurnIfNeeded(room);
-      return true;
-    }
-
-    this.completeTurnAfterAction(room, player);
-    return true;
-  }
-
   private performDeclareBankruptcy(room: RoomRecord): void {
-    const match = room.match;
-    if (!match) return;
-    const player = match.players[match.activePlayerIndex];
-    const creditorId = match.pendingDebt?.creditorId ?? null;
-    const originTileIndex = match.pendingDebt?.originTileIndex;
-    const creditorPayout = calculateBankruptcyCreditorPayout(
-      player,
-      creditorId,
-      match.properties
-    );
-
-    player.cash = 0;
-    player.bankrupt = true;
-    player.inJail = false;
-    player.jailTurns = 0;
-    player.doublesStreak = 0;
-    player.pendingWorldTour = false;
-
-    const creditor =
-      creditorId !== null ? match.players.find((p) => p.id === creditorId) || null : null;
-    if (creditor) {
-      creditor.cash += creditorPayout;
-      if (originTileIndex !== undefined && creditorPayout > 0) {
-        this.recordRentPaymentStats(match, player.id, creditor.id, creditorPayout);
-      }
-    }
-
-    for (const key of Object.keys(match.properties)) {
-      const idx = Number(key);
-      if (match.properties[idx].ownerId === player.id) {
-        match.properties[idx] = { tileIndex: idx, ownerId: null, level: 0 };
-      }
-    }
-    match.boardModifiers = clearDisownedModifiers(match.boardModifiers, match.properties);
-    match.pendingDebt = null;
-    match.pendingTacticalCard = null;
-    this.emitSound(room, 'jailAlert');
-    this.addLog(
-      room,
-      creditor && creditorPayout > 0
-        ? `${player.name} chính thức PHÁ SẢN! Chủ nợ ${creditor.name} nhận bồi thường ${formatBusinessTourCompact(creditorPayout)} (tiền mặt + thanh lý 100% BĐS); các ô đất trả về Ngân hàng.`
-        : `${player.name} chính thức tuyên bố PHÁ SẢN! Toàn bộ bất động sản được trả về Ngân hàng.`,
-      player.color,
-      'negative'
-    );
-
-    if (this.checkVictory(room)) return;
-    if (this.advanceAfterQueuedDebt(room)) return;
-
-    this.advanceToNextPlayerTurn(room);
-  }
-
-  private advanceToNextPlayerTurn(room: RoomRecord): void {
-    const match = room.match;
-    if (!match) return;
-    match.pendingTacticalCard = null;
-    const nextIdx = getNextActivePlayerIndex(match.players, match.activePlayerIndex);
-    match.activePlayerIndex = nextIdx;
-    match.turnCount += 1;
-    this.enterRollPhaseForPlayer(room, match.players[nextIdx]);
-  }
-
-  private enterRollPhaseForPlayer(room: RoomRecord, player: PlayerState | undefined): void {
-    const match = room.match;
-    if (!match) return;
-    match.turnTimeLeft = TURN_COUNTDOWN_SECONDS;
-    match.pendingTacticalCard = null;
-
-    if (!player || player.bankrupt) {
-      this.setTurnPhase(match, 'AWAIT_ROLL');
-      this.broadcastSnapshot(room);
-      return;
-    }
-
-    if (player.pendingWorldTour && !player.inJail) {
-      const hasValidTarget = BOARD_TILES.some((t) =>
-        isValidWorldTourTarget(player, t.index, match.properties)
-      );
-      if (player.cash >= WORLD_TOUR_FEE && hasValidTarget) {
-        this.addLog(
-          room,
-          `✈️ ${player.name} kích hoạt vé Du Lịch Xuyên Việt — hãy chọn điểm đến trên bàn cờ (phí ${formatBusinessTourCompact(WORLD_TOUR_FEE)})!`,
-          player.color,
-          'highlight'
-        );
-        this.setTurnPhase(match, 'WORLD_TOUR');
-        this.broadcastSnapshot(room);
-        this.scheduleBotTurnIfNeeded(room);
-        return;
-      }
-      player.pendingWorldTour = false;
-      this.addLog(
-        room,
-        `${player.name} không thể thực hiện Du Lịch Xuyên Việt (thiếu phí ${formatBusinessTourCompact(WORLD_TOUR_FEE)} hoặc không còn điểm đến hợp lệ).`,
-        player.color
-      );
-    }
-
-    this.setTurnPhase(match, 'AWAIT_ROLL');
-    this.broadcastSnapshot(room);
-    this.scheduleBotTurnIfNeeded(room);
+    this.runMatchEngineAction(room, { kind: 'DECLARE_BANKRUPTCY', force: true });
   }
 
   private completeTurnAfterAction(room: RoomRecord, overridePlayer?: PlayerState): void {
-    const match = room.match;
-    if (!match) return;
-    if (this.checkVictory(room)) return;
-
-    const activePlayer = overridePlayer ?? match.players[match.activePlayerIndex];
-    if (shouldGrantImmediateDoublesRoll(activePlayer) && activePlayer) {
-      this.addLog(
-        room,
-        `${activePlayer.name} được thưởng thêm 1 lượt đổ xúc xắc nhờ ra đôi!`,
-        activePlayer.color,
-        'highlight'
-      );
-      this.enterRollPhaseForPlayer(room, activePlayer);
-      return;
-    }
-    this.advanceToNextPlayerTurn(room);
+    this.runMatchEngineAction(room, {
+      kind: 'COMPLETE_TURN',
+      overridePlayerId: overridePlayer?.id,
+    });
   }
 
   private recordSeriesStandingEntry(
