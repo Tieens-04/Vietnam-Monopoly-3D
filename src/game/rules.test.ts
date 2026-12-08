@@ -28,6 +28,7 @@ import {
   buildBotRentCollectedQuipPayload,
   calculateBankruptcyCreditorPayout,
   calculateBuyoutPrice,
+  canPlayerDeclareBankruptcy,
   calculatePropertyInvestedValue,
   calculateRent,
   calculateTaxAmount,
@@ -685,14 +686,38 @@ test('Business Tour Tactical Chance Cards (Earthquake, Power Outage, Shield) & B
   assert.equal(botPickTacticalCardTarget('POWER_OUTAGE', bot, players, props, mods), 3);
   assert.equal(botPickTacticalCardTarget('SHIELD_CITY', bot, players, props, mods), 29);
 
-  // 4. Bankruptcy against opponent pays leftoverCash + 100% liquidated real estate value!
+  // 4. Bankruptcy against opponent pays leftoverCash + 100% liquidated real estate value (capped at debtAmount if provided)!
   const debtor = makeTestPlayer({ id: 0, cash: 120_000 });
   const debtorProps = makeTestProps({
     5: { ownerId: 0, level: 1 }, // 90K + 75K = 165K
     14: { ownerId: 0, level: 0 }, // 200K Resort
   });
   assert.equal(calculateBankruptcyCreditorPayout(debtor, 1, debtorProps), 120_000 + 165_000 + 200_000);
+  assert.equal(calculateBankruptcyCreditorPayout(debtor, 1, debtorProps, 300_000), 300_000);
   assert.equal(calculateBankruptcyCreditorPayout(debtor, null, debtorProps), 0);
+
+  // 5. CRITICAL-03: Voluntary bankruptcy is only allowed when cash + liquidated real estate < debtAmount
+  assert.equal(
+    canPlayerDeclareBankruptcy(
+      debtor,
+      { amount: 400_000, creditorId: 1, debtorId: 0, reason: 'Thuê đất' },
+      debtorProps,
+      mods,
+      players
+    ),
+    false
+  );
+  assert.equal(
+    canPlayerDeclareBankruptcy(
+      debtor,
+      { amount: 600_000, creditorId: 1, debtorId: 0, reason: 'Thuê đất' },
+      debtorProps,
+      mods,
+      players
+    ),
+    true
+  );
+  assert.equal(canPlayerDeclareBankruptcy(debtor, null, debtorProps, mods, players), false);
 });
 
 test('rankPlayersForVictory always places match winner #1 (even on lower-net-worth special victory) and surviving players above bankrupt players', () => {

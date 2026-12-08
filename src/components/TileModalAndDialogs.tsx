@@ -30,6 +30,7 @@ import {
   calculateNetWorth,
   calculatePropertyInvestedValue,
   calculateRent,
+  canPlayerDeclareBankruptcy,
   computeOptimalAutoSale,
   formatBusinessTourCompact,
   formatBusinessTourSpaced,
@@ -1055,6 +1056,14 @@ export const AssetManagementModal: React.FC<AssetManagementModalProps> = ({
   const shortfall = pendingDebt ? Math.max(0, pendingDebt.amount - projectedCash) : 0;
   const surplus = pendingDebt ? Math.max(0, projectedCash - pendingDebt.amount) : 0;
   const canConfirmSale = Boolean(pendingDebt && shortfall === 0);
+  const canDeclareBankruptcy = canPlayerDeclareBankruptcy(
+    player,
+    pendingDebt,
+    properties,
+    boardModifiers,
+    players,
+    matchMode
+  );
 
   const toggleSelectTile = (tileIndex: number) => {
     setSelectedTiles((prev) =>
@@ -1166,13 +1175,15 @@ export const AssetManagementModal: React.FC<AssetManagementModalProps> = ({
                     Xác Nhận Bán &amp; Thanh Toán
                   </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={onDeclareBankruptcy}
-                  className="bt-btn-danger-solid px-3.5 py-1.5 rounded-xl text-xs font-black uppercase cursor-pointer whitespace-nowrap"
-                >
-                  Phá Sản
-                </button>
+                {canDeclareBankruptcy && (
+                  <button
+                    type="button"
+                    onClick={onDeclareBankruptcy}
+                    className="bt-btn-danger-solid px-3.5 py-1.5 rounded-xl text-xs font-black uppercase cursor-pointer whitespace-nowrap"
+                  >
+                    Phá Sản
+                  </button>
+                )}
               </div>
             </div>
           )}

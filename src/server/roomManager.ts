@@ -59,6 +59,7 @@ import {
   calculatePropertyInvestedValue,
   calculateTaxAmount,
   canBuyoutProperty,
+  canPlayerDeclareBankruptcy,
   canUpgradeProperty,
   clearDisownedModifiers,
   clearTileOutage,
@@ -3694,6 +3695,25 @@ export class OnlineRoomManager {
 
       case 'DECLARE_BANKRUPTCY':
         if (match.turnPhase !== 'DEBT_RESOLUTION') return rejectInvalidState();
+        if (
+          !canPlayerDeclareBankruptcy(
+            activePlayer,
+            match.pendingDebt,
+            match.properties,
+            match.boardModifiers,
+            match.players,
+            match.matchMode
+          )
+        ) {
+          if (clientId) {
+            this.sendError(
+              clientId,
+              'CANNOT_BANKRUPT',
+              'Bạn vẫn đủ tổng tài sản để bán đất trả nợ, không thể tự tuyên bố phá sản!'
+            );
+          }
+          return false;
+        }
         this.performDeclareBankruptcy(room);
         return true;
 
@@ -5040,7 +5060,8 @@ export class OnlineRoomManager {
         const payout = calculateBankruptcyCreditorPayout(
           debtor,
           nextDebt.creditorId,
-          match.properties
+          match.properties,
+          nextDebt.amount
         );
         debtor.cash = 0;
         debtor.bankrupt = true;
@@ -5211,7 +5232,8 @@ export class OnlineRoomManager {
     const creditorPayout = calculateBankruptcyCreditorPayout(
       player,
       creditorId,
-      match.properties
+      match.properties,
+      match.pendingDebt?.amount
     );
 
     player.cash = 0;

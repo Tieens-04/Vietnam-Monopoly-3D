@@ -1145,17 +1145,20 @@ test.describe('Business Tour Rules Alignment & UI/Online Parity', () => {
     await debtModal.getByRole('button', { name: /Ninh Bình/i }).click();
     await debtModal.getByRole('button', { name: /Xác Nhận Bán & Thanh Toán/i }).click();
 
-    // Debtor #2 (P2): queue immediately shifts to P2 (Huế) -> settle via DECLARE_BANKRUPTCY
+    // Debtor #2 (P2): queue immediately shifts to P2 (Huế worth 250K >= 25K debt -> solvent, so Phá Sản is hidden!)
+    // Settle via SELL_AND_PAY_DEBT (P0 receives +25K -> 300K, P2 keeps 225K change)
     await expect(debtModal).toBeVisible();
     await expect(debtModal).toContainText('Người Chơi 3');
     await expect(debtModal).toContainText('Huế');
     await expect(debtModal).toContainText('25 000');
-    await debtModal.getByRole('button', { name: 'Phá Sản' }).click();
+    await expect(debtModal.getByRole('button', { name: 'Phá Sản' })).toHaveCount(0);
+    await debtModal.getByRole('button', { name: /Huế/i }).click();
+    await debtModal.getByRole('button', { name: /Xác Nhận Bán & Thanh Toán/i }).click();
 
     await expect(debtModal).toHaveCount(0);
-    await expect(page.getByTestId('player-card-0')).toContainText('525 000');
+    await expect(page.getByTestId('player-card-0')).toContainText('300 000');
     await expect(page.getByTestId('player-card-1')).toContainText('225 000');
-    await expect(page.getByTestId('player-card-2')).toContainText(/Phá sản/i);
+    await expect(page.getByTestId('player-card-2')).toContainText('225 000');
 
     // P0's doubles turn is restored! Roll 1-2 -> lands on Nha Trang
     await expect(page.getByTestId('bt-roll-dice-btn')).toBeVisible();

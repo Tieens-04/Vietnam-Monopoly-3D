@@ -72,6 +72,7 @@ import {
   calculateTaxAmount,
   calculateTotalRealEstateValue,
   canBuyoutProperty,
+  canPlayerDeclareBankruptcy,
   canUpgradeProperty,
   clearDisownedModifiers,
   clearTileOutage,
@@ -1319,6 +1320,8 @@ export default function App() {
   viewScreenStateRef.current = viewScreenState;
   const viewBoardModifiersRef = useRef(viewBoardModifiers);
   viewBoardModifiersRef.current = viewBoardModifiers;
+  const viewPendingDebtRef = useRef(viewPendingDebt);
+  viewPendingDebtRef.current = viewPendingDebt;
   const viewPendingTacticalCardRef = useRef(viewPendingTacticalCard);
   viewPendingTacticalCardRef.current = viewPendingTacticalCard;
   const viewMatchModeRef = useRef(viewMatchMode);
@@ -2219,12 +2222,13 @@ export default function App() {
    * - Resets all debtor properties to unowned (`ownerId: null, level: 0`) in the Bank.
    */
   const executePlayerBankruptcyOffline = useCallback(
-    (player: PlayerState, creditorId: number | null, reason?: string) => {
+    (player: PlayerState, creditorId: number | null, reason?: string, debtAmount?: number) => {
       const currProps = propertiesRef.current;
       const totalPayout = calculateBankruptcyCreditorPayout(
         player,
         creditorId,
-        currProps
+        currProps,
+        debtAmount
       );
       const liquidatedPropertyValue = calculateTotalRealEstateValue(
         player.id,
@@ -2433,7 +2437,7 @@ export default function App() {
         (pr) => pr.ownerId === payer.id
       ).length;
       if (ownedPropertyCount === 0) {
-        executePlayerBankruptcyOffline(payer, creditorId, reason);
+        executePlayerBankruptcyOffline(payer, creditorId, reason, amount);
         return false;
       }
 
@@ -4397,6 +4401,24 @@ export default function App() {
 
   const handleDeclareBankruptcy = useCallback(() => {
     if (isOnlineMatchRef.current) {
+      const activeDebt = viewPendingDebtRef.current;
+      const player =
+        (activeDebt?.debtorId !== undefined
+          ? viewPlayersRef.current.find((p) => p.id === activeDebt.debtorId)
+          : undefined) ?? viewPlayersRef.current[viewActiveIdxRef.current];
+      if (
+        !player ||
+        !canPlayerDeclareBankruptcy(
+          player,
+          activeDebt,
+          viewPropertiesRef.current,
+          viewBoardModifiersRef.current,
+          viewPlayersRef.current,
+          viewMatchModeRef.current
+        )
+      ) {
+        return;
+      }
       if (
         isActivelyControlledByMeRef.current &&
         viewTurnPhaseRef.current === 'DEBT_RESOLUTION' &&
@@ -4412,12 +4434,25 @@ export default function App() {
       (activeDebt?.debtorId !== undefined
         ? playersRef.current.find((p) => p.id === activeDebt.debtorId)
         : undefined) ?? playersRef.current[activeIdxRef.current];
-    if (!player) return;
+    if (
+      !player ||
+      !canPlayerDeclareBankruptcy(
+        player,
+        activeDebt,
+        propertiesRef.current,
+        boardModifiersRef.current,
+        playersRef.current,
+        matchModeRef.current
+      )
+    ) {
+      return;
+    }
 
     executePlayerBankruptcyOffline(
       player,
       activeDebt?.creditorId ?? null,
-      activeDebt?.reason
+      activeDebt?.reason,
+      activeDebt?.amount
     );
   }, [executePlayerBankruptcyOffline, online.sendGameAction, submitOnlineDecision]);
 
