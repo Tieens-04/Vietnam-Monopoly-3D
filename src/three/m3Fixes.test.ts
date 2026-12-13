@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { Pass } from 'three/addons/postprocessing/Pass.js';
 import { SoundEngine } from '../audio/soundEngine';
 import {
+  computeTokenRestWorldPos,
+  createEffectiveTokenPlayersScratch,
   detectCashSnapshotChanges,
   type PendingTokenLandingLatch,
   resolveEffectiveTokenPlayers,
@@ -610,4 +614,108 @@ test('Online token landing latch handles back-to-back moves before intermediate 
   const afterBankrupt = resolveEffectiveTokenPlayers([makePlayer(0, 3, true)], latches, 10_000, null);
   assert.equal(afterBankrupt[0].position, 3);
   assert.equal(latches.has(0), false);
+});
+
+test('A01-07: computeTokenRestWorldPos & resolveEffectiveTokenPlayers scratch pools avoid per-frame allocations with identical poses', () => {
+  const makePlayer = (id: number, position: number, bankrupt = false): PlayerState => ({
+    id,
+    name: `P${id}`,
+    isBot: false,
+    color: '#F5B800',
+    colorName: 'Vàng kim',
+    tokenType: 'car',
+    cash: 2_000_000,
+    position,
+    laps: 0,
+    inJail: false,
+    jailTurns: 0,
+    jailFreeCards: 0,
+    doublesStreak: 0,
+    pendingWorldTour: false,
+    bankrupt,
+  });
+
+  // Unsorted input, 3 active + 1 bankrupt on corner tile 0 and edge tile 3
+  const unsortedPlayers = [
+    makePlayer(3, 0, false),
+    makePlayer(1, 0, true), // bankrupt -> excluded from co-located count
+    makePlayer(0, 0, false),
+    makePlayer(2, 0, false),
+  ];
+  const sortedActive = [
+    makePlayer(0, 0, false),
+    makePlayer(2, 0, false),
+    makePlayer(3, 0, false),
+  ];
+
+  const scratchVec = new THREE.Vector3();
+  for (const pid of [0, 2, 3]) {
+    const expected = computeTokenRestWorldPos(pid, 0, sortedActive);
+    const actual = computeTokenRestWorldPos(pid, 0, unsortedPlayers, scratchVec);
+    assert.equal(actual, scratchVec);
+    assert.deepEqual(actual.toArray(), expected.toArray());
+  }
+
+  // Edge tile bias & unknown/bankrupt fallback to slot 0
+  const edgePlayers = [makePlayer(2, 3), makePlayer(0, 3)];
+  const edgeExpected0 = computeTokenRestWorldPos(0, 3, [makePlayer(0, 3), makePlayer(2, 3)]);
+  const edgeActual0 = computeTokenRestWorldPos(0, 3, edgePlayers, scratchVec);
+  assert.equal(edgeActual0, scratchVec);
+  assert.deepEqual(edgeActual0.toArray(), edgeExpected0.toArray());
+
+  const unknownPos = computeTokenRestWorldPos(99, 3, edgePlayers, scratchVec);
+  assert.deepEqual(unknownPos.toArray(), edgeExpected0.toArray());
+
+  // Scratch pool reuse across consecutive hop & latch frames
+  const latches = new Map<number, PendingTokenLandingLatch>();
+  const basePlayers = [makePlayer(0, 0), makePlayer(1, 6)];
+  upsertPendingTokenLandingLatch(latches, 0, 0, [1, 2, 3, 4], 8_000);
+
+  const scratch = createEffectiveTokenPlayersScratch();
+  const pureRes1 = resolveEffectiveTokenPlayers(basePlayers, new Map(latches), 1_000, {
+    playerId: 0,
+    path: [1, 2, 3, 4],
+    stepIndex: 3,
+  });
+  const scratchRes1 = resolveEffectiveTokenPlayers(
+    basePlayers,
+    latches,
+    1_000,
+    { playerId: 0, path: [1, 2, 3, 4], stepIndex: 3 },
+    scratch
+  );
+  assert.equal(scratchRes1, scratch.out);
+  assert.equal(scratchRes1[0].position, pureRes1[0].position);
+  assert.equal(scratchRes1[1], basePlayers[1]);
+  const overrideSlotRef = scratch.overrides[0];
+  assert.ok(overrideSlotRef);
+
+  // Second call reuses the exact scratch.out array and scratch.overrides[0] object
+  const scratchRes2 = resolveEffectiveTokenPlayers(
+    basePlayers,
+    latches,
+    1_200,
+    null,
+    scratch
+  );
+  assert.equal(scratchRes2, scratch.out);
+  assert.equal(scratchRes2[0], overrideSlotRef);
+  assert.equal(scratchRes2[0].position, 4);
+  assert.equal(basePlayers[0].position, 0, 'Original input PlayerState must never be mutated');
+});
+
+test('A01-07: MonopolyCanvas syncSceneFromState enforces Zero-GC steady-state allocation guard', () => {
+  const canvasPath = path.resolve(process.cwd(), 'src', 'components', 'MonopolyCanvas.tsx');
+  const src = fs.readFileSync(canvasPath, 'utf8');
+  const start = src.indexOf('const syncSceneFromState =');
+  const end = src.indexOf('let wasPausedPrevFrame =');
+  assert.ok(start > 0 && end > start, 'Expected syncSceneFromState boundaries in MonopolyCanvas.tsx');
+  const body = src.slice(start, end);
+
+  assert.equal((body.match(/new THREE\.Vector3\(/g) || []).length, 0, 'No new THREE.Vector3 inside syncSceneFromState');
+  assert.equal((body.match(/new Set\b/g) || []).length, 0, 'No new Set inside syncSceneFromState');
+  assert.equal((body.match(/Object\.keys\(currentProps\)/g) || []).length, 0, 'No Object.keys(currentProps) inside syncSceneFromState');
+  assert.equal((body.match(/\{\s*\.\.\.currentProps\s*\}/g) || []).length, 0, 'No { ...currentProps } spread inside syncSceneFromState');
+  assert.equal((body.match(/Array\.from\(/g) || []).length, 0, 'No Array.from inside syncSceneFromState');
+  assert.equal((body.match(/getTileWorldPos:\s*\(/g) || []).length, 0, 'No per-frame getTileWorldPos closure inside syncSceneFromState');
 });
