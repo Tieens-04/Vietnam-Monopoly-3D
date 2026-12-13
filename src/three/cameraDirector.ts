@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import { GraphicsQualityTier } from '../game/types';
 import { computeSafeBoardCameraPose } from '../game/visualTheme';
-
-export const CINEMATIC_CAMERA_STORAGE_KEY = 'bt_vn_cinematic_camera';
+export {
+  CINEMATIC_CAMERA_STORAGE_KEY,
+  loadSavedCinematicCameraPref,
+  saveCinematicCameraPref,
+} from '../utils/cameraPrefs';
 
 export type CameraShotMode =
   | 'OVERVIEW'
@@ -94,33 +97,6 @@ const VICTORY_ORBIT_MAX_RAD = (12 * Math.PI) / 180;
 const CONVERGE_SKIP_DIST_SQ = 1e-6;
 const CONVERGE_SNAP_DIST_SQ = 0.0009;
 const ACTIVE_MOTION_DIST_SQ = 0.0004;
-
-/**
- * Loads the persisted smart-camera preference, defaulting to enabled (`true`)
- * so players immediately experience non-blocking Business Tour framing.
- */
-export function loadSavedCinematicCameraPref(): boolean {
-  if (typeof window === 'undefined') return true;
-  try {
-    const raw = window.localStorage?.getItem(CINEMATIC_CAMERA_STORAGE_KEY);
-    if (raw === 'false' || raw === '0') return false;
-    return true;
-  } catch {
-    return true;
-  }
-}
-
-export function saveCinematicCameraPref(enabled: boolean): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage?.setItem(
-      CINEMATIC_CAMERA_STORAGE_KEY,
-      enabled ? 'true' : 'false'
-    );
-  } catch {
-    // Ignore storage quota or security restrictions in sandboxed environments
-  }
-}
 
 /**
  * Scales framing offsets outward on narrow mobile portrait screens so moving pawns
