@@ -13,3 +13,8 @@ playwright-report/
 .playwright-cli/
 graphify-out/
 .data/
+
+# AI Workflow per-run audit artifacts (framework prompts & scripts remain trackable)
+.ai-workflow/audit/runs/*
+!.ai-workflow/audit/runs/.gitkeep
+.ai-workflow/AUDIT_BOARD.md
