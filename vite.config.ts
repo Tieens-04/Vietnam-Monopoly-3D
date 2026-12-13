@@ -78,8 +78,8 @@ export default defineConfig(() => {
                 priority: 20,
               },
               {
-                name: 'vendor-motion',
-                test: /node_modules[\\/](gsap|motion|framer-motion|cannon-es)[\\/]/,
+                name: 'vendor-anim',
+                test: /node_modules[\\/](gsap|cannon-es)[\\/]/,
                 priority: 15,
               },
               {
