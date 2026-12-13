@@ -10,6 +10,7 @@ import {
   createFixedWindowIpLimiter,
   extractClientIp,
   isAllowedWebSocketOrigin,
+  resolveTrustProxyHops,
 } from './wsSecurity';
 
 const MAX_WS_PAYLOAD_BYTES = 32 * 1024;
@@ -51,7 +52,7 @@ export function attachMultiplayerWebSocketServer(
     maxClients?: number;
     maxClientsPerIp?: number;
     allowedOrigins?: string[];
-    trustProxy?: boolean;
+    trustProxy?: boolean | number;
     createRoomRateLimitMax?: number;
     createRoomRateLimitWindowMs?: number;
     rateLimitMaxMessages?: number;
@@ -66,11 +67,7 @@ export function attachMultiplayerWebSocketServer(
   const upgradeMetaByReq = new WeakMap<http.IncomingMessage, UpgradeClientMeta>();
   const maxClients = options.maxClients ?? DEFAULT_MAX_WS_CLIENTS;
   const maxClientsPerIp = options.maxClientsPerIp ?? DEFAULT_MAX_WS_CLIENTS_PER_IP;
-  const trustProxy =
-    options.trustProxy ??
-    (process.env.NODE_ENV === 'production' ||
-      process.env.TRUST_PROXY === '1' ||
-      process.env.TRUST_PROXY === 'true');
+  const trustProxy = resolveTrustProxyHops(options.trustProxy);
   const rateLimitMaxMessages = options.rateLimitMaxMessages ?? DEFAULT_RATE_LIMIT_MAX_MESSAGES;
   const rtcRateLimitMaxMessages =
     options.rtcRateLimitMaxMessages ?? DEFAULT_RTC_RATE_LIMIT_MAX_MESSAGES;

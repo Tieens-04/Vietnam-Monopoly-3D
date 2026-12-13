@@ -4,9 +4,12 @@ import test from 'node:test';
 import { WebSocket } from 'ws';
 import type { ServerToClientMessage } from '../game/onlineTypes';
 import { attachMultiplayerWebSocketServer } from './wsServer';
+import { extractClientIp, resolveTrustProxyHops } from './wsSecurity';
 
 async function startWsTestServer(options: {
   maxClients?: number;
+  maxClientsPerIp?: number;
+  trustProxy?: boolean | number;
   rateLimitMaxMessages?: number;
   rateLimitWindowMs?: number;
 } = {}) {
@@ -26,14 +29,17 @@ async function startWsTestServer(options: {
   assert.ok(addr && typeof addr === 'object');
   const wsUrl = `ws://127.0.0.1:${addr.port}/ws`;
 
-  const connect = async () => {
-    const ws = new WebSocket(wsUrl);
+  const connect = async (headers?: Record<string, string>) => {
+    const ws = new WebSocket(wsUrl, headers ? { headers } : undefined);
     const messages: ServerToClientMessage[] = [];
     ws.on('message', (raw) => {
       messages.push(JSON.parse(String(raw)) as ServerToClientMessage);
     });
     await new Promise<void>((resolve, reject) => {
       ws.once('open', () => resolve());
+      ws.once('unexpected-response', (_req, res) => {
+        reject(new Error(`HTTP_${res.statusCode ?? 0}`));
+      });
       ws.once('error', reject);
     });
     return { ws, messages };
@@ -323,6 +329,67 @@ test('BUG-30: Duplicate tab RECONNECT_ROOM over /ws delivers SESSION_REPLACED to
   } finally {
     tab1.ws.close();
     tab2.ws.close();
+    await srv.closeAll();
+  }
+});
+
+test('A01-01: extractClientIp uses rightmost proxy hop and aggregates repeated X-Forwarded-For headers', () => {
+  const mockReq = (
+    xff: string | string[] | undefined,
+    remoteAddress = '10.0.0.1'
+  ): Pick<http.IncomingMessage, 'headers' | 'socket'> => ({
+    headers: xff === undefined ? {} : { 'x-forwarded-for': xff },
+    socket: { remoteAddress } as http.IncomingMessage['socket'],
+  });
+
+  assert.equal(extractClientIp(mockReq('1.1.1.1, 203.0.113.5'), true), '203.0.113.5');
+  assert.equal(extractClientIp(mockReq('2.2.2.2, 203.0.113.5'), true), '203.0.113.5');
+  assert.equal(
+    extractClientIp(mockReq(['1.1.1.1', '198.51.100.7, 203.0.113.5']), true),
+    '203.0.113.5'
+  );
+  assert.equal(
+    extractClientIp(mockReq(['1.1.1.1', '198.51.100.7, 203.0.113.5']), 2),
+    '198.51.100.7'
+  );
+  assert.equal(
+    extractClientIp(mockReq(['1.1.1.1', '198.51.100.7, 203.0.113.5']), 5),
+    '1.1.1.1'
+  );
+  assert.equal(extractClientIp(mockReq('1.1.1.1, 203.0.113.5'), false), '10.0.0.1');
+  assert.equal(extractClientIp(mockReq('1.1.1.1, 203.0.113.5'), 0), '10.0.0.1');
+  assert.equal(extractClientIp(mockReq(' , '), true), '10.0.0.1');
+
+  assert.equal(resolveTrustProxyHops(undefined, '2', false), 2);
+  assert.equal(resolveTrustProxyHops(undefined, 'true', false), 1);
+  assert.equal(resolveTrustProxyHops(undefined, '0', true), 0);
+  assert.equal(resolveTrustProxyHops(undefined, 'false', true), 0);
+  assert.equal(resolveTrustProxyHops(undefined, undefined, true), 1);
+  assert.equal(resolveTrustProxyHops(undefined, undefined, false), 0);
+});
+
+test('A01-01: wsServer maxClientsPerIp blocks spoofed leftmost X-Forwarded-For with HTTP 429', async () => {
+  const srv = await startWsTestServer({
+    maxClientsPerIp: 1,
+    trustProxy: true,
+  });
+
+  const opened: WebSocket[] = [];
+  try {
+    const c1 = await srv.connect({ 'x-forwarded-for': '1.1.1.1, 203.0.113.5' });
+    opened.push(c1.ws);
+
+    await assert.rejects(
+      () => srv.connect({ 'x-forwarded-for': '2.2.2.2, 203.0.113.5' }),
+      /HTTP_429/
+    );
+
+    const c3 = await srv.connect({ 'x-forwarded-for': '3.3.3.3, 198.51.100.9' });
+    opened.push(c3.ws);
+  } finally {
+    for (const ws of opened) {
+      ws.close();
+    }
     await srv.closeAll();
   }
 });

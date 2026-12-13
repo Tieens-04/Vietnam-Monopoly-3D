@@ -1,15 +1,52 @@
 import type http from 'node:http';
 
+export function resolveTrustProxyHops(
+  option?: boolean | number,
+  envRaw = process.env.TRUST_PROXY,
+  isProduction = process.env.NODE_ENV === 'production'
+): number {
+  if (typeof option === 'number') {
+    return Number.isFinite(option) && option > 0 ? Math.floor(option) : 0;
+  }
+  if (typeof option === 'boolean') {
+    return option ? 1 : 0;
+  }
+  if (typeof envRaw === 'string' && envRaw.trim().length > 0) {
+    const normalized = envRaw.trim().toLowerCase();
+    if (normalized === 'true') return 1;
+    if (normalized === 'false') return 0;
+    if (/^\d+$/.test(normalized)) {
+      return Math.max(0, Number.parseInt(normalized, 10));
+    }
+  }
+  return isProduction ? 1 : 0;
+}
+
 export function extractClientIp(
   req: Pick<http.IncomingMessage, 'headers' | 'socket'>,
-  trustProxy: boolean
+  trustProxy: boolean | number
 ): string {
-  if (trustProxy) {
+  const hops =
+    typeof trustProxy === 'number'
+      ? Number.isFinite(trustProxy) && trustProxy > 0
+        ? Math.floor(trustProxy)
+        : 0
+      : trustProxy
+        ? 1
+        : 0;
+  if (hops > 0) {
     const forwarded = req.headers['x-forwarded-for'];
-    const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-    if (typeof raw === 'string' && raw.trim().length > 0) {
-      const first = raw.split(',')[0]?.trim();
-      if (first) return first;
+    const entries = Array.isArray(forwarded) ? forwarded : [forwarded];
+    const parts: string[] = [];
+    for (const entry of entries) {
+      if (typeof entry !== 'string') continue;
+      for (const token of entry.split(',')) {
+        const trimmed = token.trim();
+        if (trimmed) parts.push(trimmed);
+      }
+    }
+    if (parts.length > 0) {
+      return parts[Math.max(0, parts.length - hops)];
     }
   }
   return req.socket?.remoteAddress || 'unknown';

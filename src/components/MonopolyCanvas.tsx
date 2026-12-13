@@ -1234,33 +1234,6 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       }
 
       let webglContextLost = false;
-      const handleContextLost = (e: Event) => {
-        e.preventDefault();
-        webglContextLost = true;
-      };
-      const handleContextRestored = () => {
-        if (disposed) return;
-        webglContextLost = false;
-        if (envRT) {
-          envRT.dispose();
-          envRT = null;
-        }
-        scene.environment = currentProfile.useEnvironmentMap
-          ? ensureEnvironmentMap()
-          : null;
-        disposePostProcessing();
-        aoCacheDirty = true;
-        transparentListDirty = true;
-        animationDirector.fastForwardAll();
-        shadowMapDirty = true;
-        occludedBackdropDirty = true;
-        requestRender(true);
-      };
-      renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
-      renderer.domElement.addEventListener(
-        'webglcontextrestored',
-        handleContextRestored
-      );
 
       // Bright, low-contrast global illumination (HemisphereLight + soft DirectionalLight)
       const hemiLight = new THREE.HemisphereLight(0xeef8ff, 0xffe9f2, 0.88);
@@ -1342,6 +1315,45 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       const tilePaperBump = createStonePaperBumpMap();
       const nightPalette = createNightLightingPalette(maxAniso);
       nightPalette.skyDomeUniforms.uLinearOutput.value = composer ? 1 : 0;
+
+      const handleContextLost = (e: Event) => {
+        e.preventDefault();
+        webglContextLost = true;
+      };
+      const handleContextRestored = () => {
+        if (disposed) return;
+        webglContextLost = false;
+        if (envRT) {
+          envRT.dispose();
+          envRT = null;
+        }
+        scene.environment = currentProfile.useEnvironmentMap
+          ? ensureEnvironmentMap()
+          : null;
+        disposePostProcessing();
+        if (currentProfile.usePostProcessing) {
+          const w = Math.max(1, container.clientWidth || window.innerWidth);
+          const h = Math.max(1, container.clientHeight || window.innerHeight);
+          ensurePostProcessing(
+            w,
+            h,
+            currentPixelRatio,
+            nightModeRef.current ? 1 : 0
+          );
+        }
+        nightPalette.skyDomeUniforms.uLinearOutput.value = composer ? 1 : 0;
+        aoCacheDirty = true;
+        transparentListDirty = true;
+        animationDirector.fastForwardAll();
+        shadowMapDirty = true;
+        occludedBackdropDirty = true;
+        requestRender(true);
+      };
+      renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.addEventListener(
+        'webglcontextrestored',
+        handleContextRestored
+      );
 
       const characterRigs = createCharacterRigController({
         scene,
@@ -3701,7 +3713,19 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           tileIndex: number,
           mode?: 'tile' | 'buildingTop'
         ) => { x: number; y: number } | null;
+        __btGetRenderDebugState?: () => {
+          hasComposer: boolean;
+          skyLinearOutput: number;
+          usePostProcessing: boolean;
+          isSoftwareGl: boolean;
+        };
       };
+      winHook.__btGetRenderDebugState = () => ({
+        hasComposer: composer !== null,
+        skyLinearOutput: nightPalette.skyDomeUniforms.uLinearOutput.value,
+        usePostProcessing: currentProfile.usePostProcessing,
+        isSoftwareGl,
+      });
       winHook.__btGetTileScreenPoint = (tileIndex: number, mode = 'tile') => {
         const entry = tileEntriesRef.current[tileIndex];
         if (!entry) return null;
@@ -3732,6 +3756,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         disposed = true;
         setAvatarOrbitSuspended(false);
         delete winHook.__btGetTileScreenPoint;
+        delete winHook.__btGetRenderDebugState;
         wakeRenderRef.current = null;
         clearHoverOnOccludeRef.current = null;
         applyQualityTierRef.current = null;

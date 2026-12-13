@@ -25,6 +25,7 @@ import {
   type AuthTokenClaims,
 } from './authService';
 import { attachMultiplayerWebSocketServer, type MultiplayerWsServerHandle } from './wsServer';
+import { resolveTrustProxyHops } from './wsSecurity';
 
 interface BotQuipRequestBody {
   sessionId?: unknown;
@@ -43,6 +44,8 @@ const DEFAULT_BOT_QUIP_RATE_LIMIT_MAX = 20;
 const DEFAULT_BOT_QUIP_RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_AUTH_RATE_LIMIT_MAX = 25;
 const DEFAULT_AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
+const DEFAULT_ACCOUNT_API_RATE_LIMIT_MAX = 60;
+const DEFAULT_ACCOUNT_API_RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_RTC_CONFIG_RATE_LIMIT_MAX = 12;
 const DEFAULT_RTC_CONFIG_RATE_LIMIT_WINDOW_MS = 60_000;
 
@@ -587,6 +590,8 @@ export interface CreateAppServerOptions {
   botQuipRateLimitWindowMs?: number;
   authRateLimitMax?: number;
   authRateLimitWindowMs?: number;
+  accountApiRateLimitMax?: number;
+  accountApiRateLimitWindowMs?: number;
   rtcConfigRateLimitMax?: number;
   rtcConfigRateLimitWindowMs?: number;
   wsMaxClients?: number;
@@ -638,17 +643,29 @@ export async function initAccountStoreWithRetry(
   throw lastError;
 }
 
+export function assertMongoRequirement(
+  backendKind: AccountStore['backendKind'],
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  if (env.REQUIRE_MONGODB === 'true' && backendKind !== 'mongodb') {
+    throw new Error('REQUIRE_MONGODB=true requires MONGODB_URI to be configured.');
+  }
+}
+
+export function canFallbackToLocalAccountStore(
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  return env.REQUIRE_MONGODB !== 'true' && env.ALLOW_MONGO_LOCAL_FALLBACK === 'true';
+}
+
 export async function createAppServer(
   options: CreateAppServerOptions = {}
 ): Promise<CreatedAppServer> {
   const app = express();
   app.disable('x-powered-by');
-  const trustProxy =
-    process.env.NODE_ENV === 'production' ||
-    process.env.TRUST_PROXY === '1' ||
-    process.env.TRUST_PROXY === 'true';
-  if (trustProxy) {
-    app.set('trust proxy', 1);
+  const trustProxyHops = resolveTrustProxyHops();
+  if (trustProxyHops > 0) {
+    app.set('trust proxy', trustProxyHops);
   }
 
   app.use((_req: Request, res: Response, next: NextFunction) => {
@@ -691,6 +708,9 @@ export async function createAppServer(
           mongoUri: process.env.MONGODB_URI,
           localFilePath: localAccountFilePath,
         }));
+  if (!options.accountStore && !isTestRuntime) {
+    assertMongoRequirement(accountStore.backendKind, process.env);
+  }
   try {
     if (!options.accountStore && accountStore.backendKind === 'mongodb') {
       await initAccountStoreWithRetry(accountStore);
@@ -701,7 +721,7 @@ export async function createAppServer(
     if (
       options.accountStore ||
       accountStore.backendKind !== 'mongodb' ||
-      process.env.ALLOW_MONGO_LOCAL_FALLBACK !== 'true'
+      !canFallbackToLocalAccountStore(process.env)
     ) {
       await accountStore.close().catch(() => {});
       throw err;
@@ -721,7 +741,7 @@ export async function createAppServer(
     generateBotQuip: options.generateBotQuip ?? generateOptionalOnlineBotQuip,
     accountStore,
     verifyAuthToken: (token) => verifyAuthToken(token, tokenSecret),
-    trustProxy,
+    trustProxy: trustProxyHops,
     maxClients: options.wsMaxClients,
     maxClientsPerIp: options.wsMaxClientsPerIp,
     allowedOrigins: options.wsAllowedOrigins,
@@ -736,6 +756,10 @@ export async function createAppServer(
   const checkAuthLimit = createIpRateLimiter(
     options.authRateLimitMax ?? DEFAULT_AUTH_RATE_LIMIT_MAX,
     options.authRateLimitWindowMs ?? DEFAULT_AUTH_RATE_LIMIT_WINDOW_MS
+  );
+  const checkAccountApiLimit = createIpRateLimiter(
+    options.accountApiRateLimitMax ?? DEFAULT_ACCOUNT_API_RATE_LIMIT_MAX,
+    options.accountApiRateLimitWindowMs ?? DEFAULT_ACCOUNT_API_RATE_LIMIT_WINDOW_MS
   );
   const checkRtcConfigLimit = createIpRateLimiter(
     options.rtcConfigRateLimitMax ?? DEFAULT_RTC_CONFIG_RATE_LIMIT_MAX,
@@ -825,10 +849,18 @@ export async function createAppServer(
   });
 
   app.post('/api/auth/logout', async (req: Request, res: Response) => {
-    const token = extractAuthTokenFromRequest(req);
-    const claims = verifyAuthToken(token, tokenSecret);
-    if (claims) {
-      await accountStore.revokeSessions(claims.accountId).catch(() => null);
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkAuthLimit(ip)) {
+      res.status(429).json({ error: 'Thao tác đăng xuất quá nhanh. Vui lòng thử lại sau.' });
+      return;
+    }
+    try {
+      const claims = await authenticateRequest(req);
+      if (claims) {
+        await accountStore.revokeSessions(claims.accountId).catch(() => null);
+      }
+    } catch {
+      // Still clear auth cookie idempotently if account store lookup fails
     }
     clearAuthCookie(req, res);
     res.status(200).json({ ok: true });
@@ -836,6 +868,11 @@ export async function createAppServer(
 
   app.get('/api/auth/me', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkAccountApiLimit(ip)) {
+      res.status(429).json({ error: 'Quá nhiều yêu cầu tài khoản. Vui lòng thử lại sau.' });
+      return;
+    }
     try {
       const claims = await authenticateRequest(req);
       if (!claims) {
@@ -850,6 +887,11 @@ export async function createAppServer(
   });
 
   app.patch('/api/account/profile', async (req: Request, res: Response) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkAccountApiLimit(ip)) {
+      res.status(429).json({ error: 'Quá nhiều yêu cầu tài khoản. Vui lòng thử lại sau.' });
+      return;
+    }
     let claims: AuthTokenClaims | null = null;
     try {
       claims = await authenticateRequest(req);
@@ -879,6 +921,11 @@ export async function createAppServer(
   });
 
   app.post('/api/shop/purchase', async (req: Request, res: Response) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkAccountApiLimit(ip)) {
+      res.status(429).json({ error: 'Quá nhiều yêu cầu tài khoản. Vui lòng thử lại sau.' });
+      return;
+    }
     let claims: AuthTokenClaims | null = null;
     try {
       claims = await authenticateRequest(req);
@@ -911,6 +958,11 @@ export async function createAppServer(
   });
 
   app.put('/api/account/loadout', async (req: Request, res: Response) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkAccountApiLimit(ip)) {
+      res.status(429).json({ error: 'Quá nhiều yêu cầu tài khoản. Vui lòng thử lại sau.' });
+      return;
+    }
     let claims: AuthTokenClaims | null = null;
     try {
       claims = await authenticateRequest(req);
