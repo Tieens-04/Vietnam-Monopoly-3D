@@ -1491,3 +1491,108 @@ test('Phase 2 Task 2: VOICE_STATE_CHANGED patches participant and spectator micE
     env.restore();
   }
 });
+
+test('A01-06: mid-turn ROOM_SNAPSHOT omitting chatHistory preserves chatMessages and seenChatIdsRef deduplication', () => {
+  const env = installBrowserShims({ initialUrl: 'http://localhost:3099/' });
+  const receivedChat: RoomChatMessage[] = [];
+  const hook = mountHook(() =>
+    useOnlineMultiplayer(undefined, {
+      onChatMessage: (message) => {
+        receivedChat.push(message);
+      },
+    })
+  );
+
+  try {
+    hook.current.joinRoom({ roomCode: 'DELT', playerName: 'Player', tokenType: 'car' });
+    const ws = MockWebSocket.instances[0];
+    ws.simulateOpen();
+
+    const msg1 = makeChatMessage({ id: 1, text: 'Tin lich su 1' });
+    const msg2 = makeChatMessage({ id: 2, text: 'Tin stream 2' });
+    const msg3 = makeChatMessage({ id: 3, text: 'Tin sau delta 3' });
+
+    // 1. ROOM_JOINED hydrates initial chatHistory
+    ws.simulateMessage({
+      type: 'ROOM_JOINED',
+      roomCode: 'DELT',
+      sessionToken: 'token-delt-123456',
+      yourParticipantId: 'p_host0001',
+      yourSeatIndex: 0,
+      yourPlayerId: 0,
+      snapshot: {
+        ...makeRoomSnapshot('DELT'),
+        status: 'playing',
+        chatHistory: [msg1],
+      },
+    });
+    assert.deepEqual(hook.current.chatMessages, [msg1]);
+
+    // 2. GAME_EVENT CHAT_MESSAGE appends msg2
+    ws.simulateMessage({
+      type: 'GAME_EVENT',
+      event: {
+        eventSeq: 1,
+        kind: 'CHAT_MESSAGE',
+        message: msg2,
+      },
+    });
+    assert.deepEqual(hook.current.chatMessages, [msg1, msg2]);
+
+    // 3. Mid-turn ROOM_SNAPSHOT omits chatHistory (undefined) -> must preserve [msg1, msg2] and seenChatIdsRef
+    const deltaSnapshot: OnlineRoomSnapshot = makeRoomSnapshot('DELT');
+    deltaSnapshot.status = 'playing';
+    delete deltaSnapshot.chatHistory;
+    ws.simulateMessage({
+      type: 'ROOM_SNAPSHOT',
+      yourParticipantId: 'p_host0001',
+      yourSeatIndex: 0,
+      yourPlayerId: 0,
+      snapshot: deltaSnapshot,
+    });
+    assert.deepEqual(hook.current.chatMessages, [msg1, msg2]);
+
+    // Duplicate msg2 via CHAT_MESSAGE after delta snapshot must still be deduplicated
+    ws.simulateMessage({
+      type: 'GAME_EVENT',
+      event: {
+        eventSeq: 2,
+        kind: 'CHAT_MESSAGE',
+        message: msg2,
+      },
+    });
+    assert.deepEqual(hook.current.chatMessages, [msg1, msg2]);
+    assert.equal(receivedChat.length, 1);
+
+    // 4. Subsequent ROOM_SNAPSHOT with explicit chatHistory replaces chatMessages cleanly
+    ws.simulateMessage({
+      type: 'ROOM_SNAPSHOT',
+      yourParticipantId: 'p_host0001',
+      yourSeatIndex: 0,
+      yourPlayerId: 0,
+      snapshot: {
+        ...makeRoomSnapshot('DELT'),
+        status: 'lobby',
+        chatHistory: [msg3],
+      },
+    });
+    assert.deepEqual(hook.current.chatMessages, [msg3]);
+
+    // 5. Defensive ROOM_JOINED without chatHistory resets chatMessages to []
+    const joinWithoutHistory: OnlineRoomSnapshot = makeRoomSnapshot('DELT');
+    delete joinWithoutHistory.chatHistory;
+    ws.simulateMessage({
+      type: 'ROOM_JOINED',
+      roomCode: 'DELT',
+      sessionToken: 'token-delt-123456',
+      yourParticipantId: 'p_host0001',
+      yourSeatIndex: 0,
+      yourPlayerId: 0,
+      snapshot: joinWithoutHistory,
+    });
+    assert.deepEqual(hook.current.chatMessages, []);
+  } finally {
+    hook.unmount();
+    env.restore();
+  }
+});

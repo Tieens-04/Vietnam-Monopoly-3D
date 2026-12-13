@@ -148,10 +148,15 @@ export function useOnlineMultiplayer(
 
   const applySyncedRoomSnapshot = useCallback(
     (msg: Extract<ServerToClientMessage, { type: 'ROOM_JOINED' | 'ROOM_SNAPSHOT' }>) => {
-      const history = Array.isArray(msg.snapshot.chatHistory)
-        ? [...msg.snapshot.chatHistory]
-        : [];
-      seenChatIdsRef.current = new Set(history.map((m) => m.id));
+      const incomingHistory = msg.snapshot.chatHistory;
+      if (Array.isArray(incomingHistory)) {
+        const history = [...incomingHistory];
+        seenChatIdsRef.current = new Set(history.map((m) => m.id));
+        setChatMessages(history);
+      } else if (msg.type === 'ROOM_JOINED') {
+        seenChatIdsRef.current = new Set();
+        setChatMessages([]);
+      }
       roomSnapshotRef.current = msg.snapshot;
       isSyncedRef.current = true;
       yourSeatIndexRef.current = msg.yourSeatIndex;
@@ -161,7 +166,6 @@ export function useOnlineMultiplayer(
       setYourParticipantId(msg.yourParticipantId ?? null);
       setYourSeatIndex(msg.yourSeatIndex);
       setYourPlayerId(msg.yourPlayerId);
-      setChatMessages(history);
       setRoomSnapshot(msg.snapshot);
       setSnapshotSeq((prev) => prev + 1);
     },

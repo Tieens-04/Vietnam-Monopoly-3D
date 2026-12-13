@@ -4101,6 +4101,7 @@ test('Chat channel security: TEAM chat stays isolated in TEAMS_2V2 across live e
     const c1Rejoined = (allByClient.get('c1-re') || []).find((m) => m.type === 'ROOM_JOINED');
     assert.equal(c1Rejoined?.type, 'ROOM_JOINED');
     if (!c1Rejoined || c1Rejoined.type !== 'ROOM_JOINED') return;
+    assert.ok(c1Rejoined.snapshot.chatHistory);
     assert.deepEqual(
       c1Rejoined.snapshot.chatHistory.map((m) => m.text),
       ['Mật thư đội 1 trong trận', 'Chào cả phòng!']
@@ -4229,6 +4230,7 @@ test('Chat validation & rate limit: empty ignored, 220 chars truncated to 160, <
     assert.equal(rejoined?.type, 'ROOM_JOINED');
     if (!rejoined || rejoined.type !== 'ROOM_JOINED') return;
 
+    assert.ok(rejoined.snapshot.chatHistory);
     assert.equal(rejoined.snapshot.chatHistory.length, 60);
     assert.equal(rejoined.snapshot.chatHistory[0].text, 'Msg-6');
     assert.equal(rejoined.snapshot.chatHistory[59].text, 'Msg-65');
@@ -4273,6 +4275,7 @@ test('Chat validation & rate limit: empty ignored, 220 chars truncated to 160, <
     const t0Rejoined = (allByClient.get('t0-re') || []).find((m) => m.type === 'ROOM_JOINED');
     assert.equal(t0Rejoined?.type, 'ROOM_JOINED');
     if (!t0Rejoined || t0Rejoined.type !== 'ROOM_JOINED') return;
+    assert.ok(t0Rejoined.snapshot.chatHistory);
     assert.equal(t0Rejoined.snapshot.chatHistory.length, 30);
     assert.equal(t0Rejoined.snapshot.chatHistory[0].text, 'Team0-6');
     assert.equal(t0Rejoined.snapshot.chatHistory[29].text, 'Team0-35');
@@ -4286,6 +4289,7 @@ test('Chat validation & rate limit: empty ignored, 220 chars truncated to 160, <
     const t1Rejoined = (allByClient.get('t1-re') || []).find((m) => m.type === 'ROOM_JOINED');
     assert.equal(t1Rejoined?.type, 'ROOM_JOINED');
     if (!t1Rejoined || t1Rejoined.type !== 'ROOM_JOINED') return;
+    assert.ok(t1Rejoined.snapshot.chatHistory);
     assert.equal(t1Rejoined.snapshot.chatHistory.length, 0);
 
     // Also verify chat works in gameover status
@@ -4979,6 +4983,7 @@ test('Ready Check: blocks START_MATCH when guests unready, resets ready + posts 
     assert.equal(snapAfterRule.snapshot.seats[1].ready, false);
     assert.equal(snapAfterRule.snapshot.participants.find((p) => p.seatIndex === 1)?.ready, false);
     assert.equal(snapAfterRule.snapshot.seats[0].ready, true);
+    assert.ok(snapAfterRule.snapshot.chatHistory);
     assert.equal(snapAfterRule.snapshot.chatHistory.length, 1);
     assert.equal(snapAfterRule.snapshot.chatHistory[0].senderName, 'Hệ thống');
     assert.equal(snapAfterRule.snapshot.chatHistory[0].participantId, 'system');
@@ -5003,6 +5008,7 @@ test('Ready Check: blocks START_MATCH when guests unready, resets ready + posts 
     assert.equal(snapNoChange?.type, 'ROOM_SNAPSHOT');
     if (!snapNoChange || snapNoChange.type !== 'ROOM_SNAPSHOT') return;
     assert.equal(snapNoChange.snapshot.seats[1].ready, true);
+    assert.ok(snapNoChange.snapshot.chatHistory);
     assert.equal(snapNoChange.snapshot.chatHistory.length, 1);
 
     // Changing botDifficulty ALSO resets ready and posts another system notice
@@ -5015,6 +5021,7 @@ test('Ready Check: blocks START_MATCH when guests unready, resets ready + posts 
     if (!snapDiffChange || snapDiffChange.type !== 'ROOM_SNAPSHOT') return;
     assert.equal(snapDiffChange.snapshot.botDifficulty, 'hard');
     assert.equal(snapDiffChange.snapshot.seats[1].ready, false);
+    assert.ok(snapDiffChange.snapshot.chatHistory);
     assert.equal(snapDiffChange.snapshot.chatHistory.length, 2);
 
     // 4. Ready again -> START_MATCH succeeds; RETURN_TO_LOBBY resets guest ready=false & host ready=true
@@ -5265,6 +5272,7 @@ test('TRANSFER_HOST: enforces host-only, blocks self/offline/missing targets, se
       afterTransfer.snapshot.participants.find((p) => p.participantId === j2.yourParticipantId)?.ready,
       true
     );
+    assert.ok(afterTransfer.snapshot.chatHistory);
     assert.ok(
       afterTransfer.snapshot.chatHistory.some((m) => m.participantId === 'system'),
       'TRANSFER_HOST in lobby should append system notice'
@@ -5998,6 +6006,7 @@ test('Spectator chat & TEAM isolation: coerces spectator TEAM chat to ALL and hi
     const specReJoin = (allByClient.get('spec1-re') || []).find((m) => m.type === 'ROOM_JOINED');
     assert.equal(specReJoin?.type, 'ROOM_JOINED');
     if (!specReJoin || specReJoin.type !== 'ROOM_JOINED') return;
+    assert.ok(specReJoin.snapshot.chatHistory);
     assert.equal(
       specReJoin.snapshot.chatHistory.some((m) => m.channel === 'TEAM'),
       false,
@@ -7010,6 +7019,7 @@ test('Consolidated server fixes: teamChatHistory reset across swaps/mode/rematch
     const g2ChkSnap = latestByClient.get('g2_chk');
     assert.equal(g2ChkSnap?.type, 'ROOM_SNAPSHOT');
     if (!g2ChkSnap || g2ChkSnap.type !== 'ROOM_SNAPSHOT') return;
+    assert.ok(g2ChkSnap.snapshot.chatHistory);
     assert.ok(g2ChkSnap.snapshot.chatHistory.some((m) => m.text === 'Bí mật Đội A lần 1'));
 
     // Host swaps seat 1 (Team 1) and seat 2 (Team 0) -> incoming player on Team 0 must NOT inherit old Team 0 chat!
@@ -7021,6 +7031,7 @@ test('Consolidated server fixes: teamChatHistory reset across swaps/mode/rematch
     const g1AfterSwap = latestByClient.get('g1');
     assert.equal(g1AfterSwap?.type, 'ROOM_SNAPSHOT');
     if (!g1AfterSwap || g1AfterSwap.type !== 'ROOM_SNAPSHOT') return;
+    assert.ok(g1AfterSwap.snapshot.chatHistory);
     assert.equal(
       g1AfterSwap.snapshot.chatHistory.some((m) => m.text === 'Bí mật Đội A lần 1'),
       false,
@@ -7039,6 +7050,7 @@ test('Consolidated server fixes: teamChatHistory reset across swaps/mode/rematch
     const afterModeToggle = latestByClient.get('h0_re');
     assert.equal(afterModeToggle?.type, 'ROOM_SNAPSHOT');
     if (!afterModeToggle || afterModeToggle.type !== 'ROOM_SNAPSHOT') return;
+    assert.ok(afterModeToggle.snapshot.chatHistory);
     assert.equal(
       afterModeToggle.snapshot.chatHistory.some((m) => m.text === 'Bí mật Đội A lần 2'),
       false
@@ -7171,6 +7183,7 @@ test('Consolidated server fixes: teamChatHistory reset across swaps/mode/rematch
     const afterReturn = latestByClient.get('h0_re');
     assert.equal(afterReturn?.type, 'ROOM_SNAPSHOT');
     if (afterReturn?.type === 'ROOM_SNAPSHOT') {
+      assert.ok(afterReturn.snapshot.chatHistory);
       assert.equal(
         afterReturn.snapshot.chatHistory.some((m) => m.text === 'Mật thư hậu trận Đội A'),
         false
@@ -7395,5 +7408,190 @@ test('Phase 1 Cosmetics & Coin Economy: WS loadout hydration, in-match lock, DIC
   } finally {
     manager.dispose();
     await accountStore.close();
+  }
+});
+
+test('A01-06: mid-turn ROOM_SNAPSHOT omits chatHistory while lobby, reconnect, and bot-takeover include scoped chatHistory', async () => {
+  const latestByClient = new Map<string, ServerToClientMessage>();
+  const allByClient = new Map<string, ServerToClientMessage[]>();
+  const record = (clientId: string, msg: ServerToClientMessage) => {
+    latestByClient.set(clientId, msg);
+    const list = allByClient.get(clientId) || [];
+    list.push(msg);
+    allByClient.set(clientId, list);
+  };
+
+  const origNow = Date.now;
+  let fakeNow = 1_750_000_000_000;
+  Date.now = () => fakeNow;
+
+  const manager = new OnlineRoomManager(record, {
+    timingScale: 0,
+    enableTickInterval: false,
+    diceRng: () => [2, 3],
+  });
+
+  try {
+    manager.handleClientMessage('c1', {
+      type: 'CREATE_ROOM',
+      playerName: 'HostA',
+      tokenType: 'car',
+      maxPlayers: 4,
+      startingCash: 2_000_000,
+      fillBots: true,
+      matchMode: 'TEAMS_2V2',
+    });
+    const hostJoin = latestByClient.get('c1');
+    assert.equal(hostJoin?.type, 'ROOM_JOINED');
+    if (!hostJoin || hostJoin.type !== 'ROOM_JOINED') return;
+    const roomCode = hostJoin.roomCode;
+
+    manager.handleClientMessage('c2', {
+      type: 'JOIN_ROOM',
+      roomCode,
+      playerName: 'GuestB',
+      tokenType: 'yacht',
+    });
+    const guestJoin = (allByClient.get('c2') || []).find((m) => m.type === 'ROOM_JOINED');
+    assert.equal(guestJoin?.type, 'ROOM_JOINED');
+    if (!guestJoin || guestJoin.type !== 'ROOM_JOINED') return;
+    markAllGuestsReady(manager, ['c2']);
+
+    for (let i = 1; i <= 60; i++) {
+      fakeNow += 1_000;
+      manager.handleClientMessage('c1', {
+        type: 'SEND_CHAT_MESSAGE',
+        channel: 'ALL',
+        text: `Tin nhan chung so ${i} noi dung dai de mo phong chat thuc te`,
+      });
+    }
+    for (let i = 1; i <= 30; i++) {
+      fakeNow += 1_000;
+      manager.handleClientMessage('c1', {
+        type: 'SEND_CHAT_MESSAGE',
+        channel: 'TEAM',
+        text: `Tin nhan doi A so ${i} phoi hop chien thuat`,
+      });
+    }
+
+    // Lobby settings update still includes full chatHistory
+    manager.handleClientMessage('c1', {
+      type: 'UPDATE_LOBBY_SETTINGS',
+      botDifficulty: 'hard',
+    });
+    const lobbySnap = latestByClient.get('c1');
+    assert.equal(lobbySnap?.type, 'ROOM_SNAPSHOT');
+    if (!lobbySnap || lobbySnap.type !== 'ROOM_SNAPSHOT') return;
+    assert.equal(lobbySnap.snapshot.chatHistory?.length, 90);
+    markAllGuestsReady(manager, ['c2']);
+
+    // START_MATCH & ROLL_DICE mid-turn ROOM_SNAPSHOT must omit chatHistory completely
+    manager.handleClientMessage('c1', { type: 'START_MATCH' });
+    const startSnap = latestByClient.get('c1');
+    assert.equal(startSnap?.type, 'ROOM_SNAPSHOT');
+    if (!startSnap || startSnap.type !== 'ROOM_SNAPSHOT') return;
+    assert.equal(startSnap.snapshot.status, 'playing');
+    assert.equal(startSnap.snapshot.chatHistory, undefined);
+    assert.equal('chatHistory' in startSnap.snapshot, false);
+
+    manager.handleClientMessage('c1', {
+      type: 'GAME_ACTION',
+      action: { kind: 'ROLL_DICE' },
+    });
+    const rollSnap = latestByClient.get('c1');
+    assert.equal(rollSnap?.type, 'ROOM_SNAPSHOT');
+    if (!rollSnap || rollSnap.type !== 'ROOM_SNAPSHOT') return;
+    assert.equal(rollSnap.snapshot.status, 'playing');
+    assert.equal(rollSnap.snapshot.chatHistory, undefined);
+    assert.equal('chatHistory' in rollSnap.snapshot, false);
+    await flushMicrotasks(12);
+    const postMoveSnap = latestByClient.get('c1');
+    assert.equal(postMoveSnap?.type, 'ROOM_SNAPSHOT');
+    if (!postMoveSnap || postMoveSnap.type !== 'ROOM_SNAPSHOT') return;
+    assert.equal(postMoveSnap.snapshot.chatHistory, undefined);
+    assert.equal('chatHistory' in postMoveSnap.snapshot, false);
+
+    // Reconnect mid-match delivers full scoped chatHistory via ROOM_JOINED, significantly larger than delta ROOM_SNAPSHOT
+    manager.handleDisconnect('c1');
+    manager.handleClientMessage('c1-re', {
+      type: 'RECONNECT_ROOM',
+      roomCode,
+      sessionToken: hostJoin.sessionToken,
+    });
+    const hostReconnect = (allByClient.get('c1-re') || []).find((m) => m.type === 'ROOM_JOINED');
+    assert.equal(hostReconnect?.type, 'ROOM_JOINED');
+    if (!hostReconnect || hostReconnect.type !== 'ROOM_JOINED') return;
+    assert.equal(hostReconnect.snapshot.chatHistory?.length, 90);
+
+    const fullBytes = Buffer.byteLength(JSON.stringify(hostReconnect), 'utf8');
+    const deltaBytes = Buffer.byteLength(JSON.stringify(rollSnap), 'utf8');
+    assert.ok(
+      deltaBytes < fullBytes * 0.5,
+      `Expected mid-turn delta ROOM_SNAPSHOT (${deltaBytes}B) to be < 50% of full snapshot (${fullBytes}B)`
+    );
+
+    // Spectator joins mid-match -> ROOM_JOINED has ALL chat (60) without TEAM chat
+    manager.handleClientMessage('spec1', {
+      type: 'JOIN_ROOM',
+      roomCode,
+      playerName: 'SpecA',
+      tokenType: 'jet',
+    });
+    const specJoin = (allByClient.get('spec1') || []).find((m) => m.type === 'ROOM_JOINED');
+    assert.equal(specJoin?.type, 'ROOM_JOINED');
+    if (!specJoin || specJoin.type !== 'ROOM_JOINED') return;
+    assert.equal(specJoin.snapshot.chatHistory?.length, 60);
+    assert.equal(
+      specJoin.snapshot.chatHistory?.some((m) => m.channel === 'TEAM'),
+      false
+    );
+
+    // Spectator takes over Seat 2 (Team 0) -> RESPOND_BOT_TAKEOVER broadcasts ROOM_SNAPSHOT with team-scoped chatHistory (90)
+    // Note: disconnecting c1 promoted c2 to hostSeatIndex=1, so c2 approves takeover & triggers RETURN_TO_LOBBY
+    manager.handleClientMessage('spec1', {
+      type: 'REQUEST_BOT_TAKEOVER',
+      targetPlayerId: 2,
+    });
+    const reqSnap = latestByClient.get('c2');
+    assert.equal(reqSnap?.type, 'ROOM_SNAPSHOT');
+    if (!reqSnap || reqSnap.type !== 'ROOM_SNAPSHOT' || !reqSnap.snapshot.pendingTakeoverRequest) {
+      assert.fail('Expected pendingTakeoverRequest');
+    }
+    manager.handleClientMessage('c2', {
+      type: 'RESPOND_BOT_TAKEOVER',
+      requestId: reqSnap.snapshot.pendingTakeoverRequest.requestId,
+      accept: true,
+    });
+    const specAfterTakeover = latestByClient.get('spec1');
+    assert.equal(specAfterTakeover?.type, 'ROOM_SNAPSHOT');
+    if (!specAfterTakeover || specAfterTakeover.type !== 'ROOM_SNAPSHOT') return;
+    assert.equal(specAfterTakeover.yourSeatIndex, 2);
+    assert.equal(specAfterTakeover.snapshot.chatHistory?.length, 90);
+
+    // Transition to gameover -> RETURN_TO_LOBBY includes chatHistory and clears teamChatHistory
+    const roomsMap = (manager as unknown as {
+      rooms: Map<string, { match: { matchTimeLeft: number } | null }>;
+    }).rooms;
+    roomsMap.get(roomCode)!.match!.matchTimeLeft = 1;
+    manager.tickOneSecond();
+    const gameOverSnap = latestByClient.get('c1-re');
+    assert.equal(gameOverSnap?.type, 'ROOM_SNAPSHOT');
+    if (!gameOverSnap || gameOverSnap.type !== 'ROOM_SNAPSHOT') return;
+    assert.equal(gameOverSnap.snapshot.status, 'gameover');
+    assert.equal(gameOverSnap.snapshot.chatHistory, undefined);
+
+    manager.handleClientMessage('c2', { type: 'RETURN_TO_LOBBY' });
+    const returnedSnap = latestByClient.get('c1-re');
+    assert.equal(returnedSnap?.type, 'ROOM_SNAPSHOT');
+    if (!returnedSnap || returnedSnap.type !== 'ROOM_SNAPSHOT') return;
+    assert.equal(returnedSnap.snapshot.status, 'lobby');
+    assert.equal(returnedSnap.snapshot.chatHistory?.length, 60);
+    assert.equal(
+      returnedSnap.snapshot.chatHistory?.some((m) => m.channel === 'TEAM'),
+      false
+    );
+  } finally {
+    manager.dispose();
+    Date.now = origNow;
   }
 });

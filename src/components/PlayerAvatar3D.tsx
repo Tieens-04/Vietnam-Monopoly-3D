@@ -21,6 +21,21 @@ import {
 } from '../game/graphicsQuality';
 import { GraphicsQualityTier } from '../game/types';
 import { mergeGroupMeshesByMaterial } from '../three/models';
+import {
+  registerAvatarEngineBridge,
+  emitAvatarMoodBurst,
+  subscribeAvatarMoodBurst,
+  setAvatarGraphicsTier,
+  setAvatarOrbitSuspended,
+  type AvatarMoodBurst,
+} from '../utils/avatarBridge';
+export {
+  emitAvatarMoodBurst,
+  subscribeAvatarMoodBurst,
+  setAvatarGraphicsTier,
+  setAvatarOrbitSuspended,
+  type AvatarMoodBurst,
+};
 
 export interface PlayerAvatar3DProps {
   archetype: AvatarArchetypeId;
@@ -176,35 +191,6 @@ function applyPoseStateToRig(
   // Dynamic active-turn golden rim boost
   rig.keyLight.intensity = mood === 'bankrupt' ? 0.72 : isActive ? 1.65 : 1.32;
   rig.rimLight.intensity = isActive || mood === 'celebrating' ? 1.35 : 0.78;
-}
-
-export interface AvatarMoodBurst {
-  playerId: number;
-  mood: AvatarMood;
-  durationMs?: number;
-}
-
-type AvatarMoodBurstListener = (burst: AvatarMoodBurst) => void;
-const avatarMoodBurstListeners = new Set<AvatarMoodBurstListener>();
-
-export function emitAvatarMoodBurst(burst: AvatarMoodBurst): void {
-  if (avatarMoodBurstListeners.size === 0) return;
-  for (const listener of Array.from(avatarMoodBurstListeners)) {
-    try {
-      listener(burst);
-    } catch {
-      // Isolate mood UI listener errors from 3D board loop
-    }
-  }
-}
-
-export function subscribeAvatarMoodBurst(
-  listener: AvatarMoodBurstListener
-): () => void {
-  avatarMoodBurstListeners.add(listener);
-  return () => {
-    avatarMoodBurstListeners.delete(listener);
-  };
 }
 
 /**
@@ -673,13 +659,10 @@ class SharedAvatarRenderEngine {
 
 const sharedAvatarEngine = new SharedAvatarRenderEngine();
 
-export function setAvatarGraphicsTier(tier: GraphicsQualityTier): void {
-  sharedAvatarEngine.setQualityTier(tier);
-}
-
-export function setAvatarOrbitSuspended(suspended: boolean): void {
-  sharedAvatarEngine.setOrbitSuspended(suspended);
-}
+registerAvatarEngineBridge({
+  setQualityTier: (tier) => sharedAvatarEngine.setQualityTier(tier),
+  setOrbitSuspended: (suspended) => sharedAvatarEngine.setOrbitSuspended(suspended),
+});
 
 function drawFallback2DPortrait(sub: AvatarSubscriber): void {
   const { ctx2d, canvas2d } = sub;

@@ -184,7 +184,7 @@ export interface OnlineRoomSnapshot {
   spectators: RoomParticipantSummary[];
   pendingSeatSwap: PendingSeatSwapRequest | null;
   pendingTakeoverRequest: PendingBotTakeoverRequest | null;
-  chatHistory: RoomChatMessage[];
+  chatHistory?: RoomChatMessage[];
   seriesStandings: SeriesStandingEntry[];
   hostSeatIndex: number;
   match: OnlineMatchSnapshot | null;

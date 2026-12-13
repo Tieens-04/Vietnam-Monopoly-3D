@@ -32,6 +32,7 @@ import {
   getTokenSlotOffset,
   isPurchasableTile,
   TOTAL_TILES,
+  TURN_COUNTDOWN_SECONDS,
 } from '../game/rules';
 import {
   CurrencyStyleId,
@@ -82,7 +83,7 @@ import {
 import {
   emitAvatarMoodBurst,
   setAvatarOrbitSuspended,
-} from './PlayerAvatar3D';
+} from '../utils/avatarBridge';
 import {
   sampleDiceTrajectoryAt,
   simulateDeterministicDiceRoll,
@@ -102,9 +103,11 @@ import { createTreasurySystem } from '../three/treasurySystem';
 import {
   AnimationDirector,
   createAnimationDirector,
+} from '../three/animationDirector';
+import {
   readPrefersReducedMotion,
   subscribePrefersReducedMotion,
-} from '../three/animationDirector';
+} from '../utils/motionPrefs';
 import {
   AnimationCuePayload,
   AnimationEventDispatcher,
@@ -156,6 +159,7 @@ export interface MonopolyCanvasHandle {
     targetPlayerId: number
   ) => void;
   playTilePing: (tileIndex: number, colorHex: string, label: string) => void;
+  updateTurnClock: (seconds: number) => void;
 }
 
 interface MonopolyCanvasProps {
@@ -166,7 +170,7 @@ interface MonopolyCanvasProps {
   activePlayerId: number | null;
   boardModifiers: MatchBoardModifiers;
   matchMode?: MatchMode;
-  turnTimeLeft: number;
+  initialTurnTimeLeft?: number;
   turnCount?: number;
   activeSpeechText?: string | null;
   currencyStyle?: CurrencyStyleId;
@@ -254,6 +258,8 @@ const _scratchDefaultCamTarget = new THREE.Vector3();
 const _scratchUnitScale = new THREE.Vector3(1, 1, 1);
 const _scratchSpeechProj = new THREE.Vector3();
 const _scratchPingProj = new THREE.Vector3();
+const _scratchTokenRestPos = new THREE.Vector3();
+const _scratchEffectiveValidIds = new Set<number>();
 const MAX_ACTIVE_TILE_PINGS = 4;
 const TILE_PING_DURATION_MS = 3500;
 const _camActivePlayerPos: CameraPoint3 = { x: 0, y: 0, z: 0 };
@@ -333,6 +339,106 @@ export function upsertPendingTokenLandingLatch(
   });
 }
 
+function findPlayerById(
+  players: ReadonlyArray<PlayerState>,
+  id: number
+): PlayerState | null {
+  for (let i = 0; i < players.length; i++) {
+    if (players[i].id === id) return players[i];
+  }
+  return null;
+}
+
+function refillNumberSet(
+  target: Set<number>,
+  source?: ReadonlyArray<number>
+): void {
+  target.clear();
+  if (!source) return;
+  for (let i = 0; i < source.length; i++) {
+    target.add(source[i]);
+  }
+}
+
+function syncPropertySnapshotInPlace(
+  target: Record<number, PropertyState>,
+  source: Record<number, PropertyState>
+): void {
+  for (let idx = 0; idx < TOTAL_TILES; idx++) {
+    const curr = source[idx];
+    if (curr !== undefined) {
+      target[idx] = curr;
+    } else if (idx in target) {
+      delete target[idx];
+    }
+  }
+}
+
+function hasPropertySnapshotChanged(
+  prev: Record<number, PropertyState>,
+  curr: Record<number, PropertyState>
+): boolean {
+  for (let idx = 0; idx < TOTAL_TILES; idx++) {
+    const prevP = prev[idx];
+    const currP = curr[idx];
+    if (
+      (prevP?.ownerId ?? null) !== (currP?.ownerId ?? null) ||
+      (prevP?.level ?? -1) !== (currP?.level ?? -1)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function computeTokenRestWorldPos(
+  playerId: number,
+  tileIdx: number,
+  allPlayers: ReadonlyArray<Pick<PlayerState, 'id' | 'position' | 'bankrupt'>>,
+  outTarget: THREE.Vector3 = new THREE.Vector3()
+): THREE.Vector3 {
+  const tf = getTileTransform(tileIdx);
+  let coLocatedCount = 0;
+  let rank = 0;
+  let foundTarget = false;
+  for (let i = 0; i < allPlayers.length; i++) {
+    const p = allPlayers[i];
+    if (!p.bankrupt && p.position === tileIdx) {
+      coLocatedCount += 1;
+      if (p.id === playerId) {
+        foundTarget = true;
+      } else if (p.id < playerId) {
+        rank += 1;
+      }
+    }
+  }
+  const slotIdx = foundTarget ? rank : 0;
+  const { dx, dz } = getTokenSlotOffset(slotIdx, coLocatedCount, tf.isCorner);
+  // Offset pawns slightly outward on edge tiles so inner half stays clear for 3D buildings!
+  let outerBiasX = 0;
+  let outerBiasZ = 0;
+  if (!tf.isCorner) {
+    if (tf.side === 'bottom') outerBiasZ = 0.34;
+    else if (tf.side === 'top') outerBiasZ = -0.34;
+    else if (tf.side === 'left') outerBiasX = -0.34;
+    else if (tf.side === 'right') outerBiasX = 0.34;
+  }
+  return outTarget.set(
+    tf.x + dx + outerBiasX,
+    TILE_SURFACE_Y,
+    tf.z + dz + outerBiasZ
+  );
+}
+
+export interface EffectiveTokenPlayersScratch {
+  out: PlayerState[];
+  overrides: PlayerState[];
+}
+
+export function createEffectiveTokenPlayersScratch(): EffectiveTokenPlayersScratch {
+  return { out: [], overrides: [] };
+}
+
 export function resolveEffectiveTokenPlayers(
   players: ReadonlyArray<PlayerState>,
   latches: Map<number, PendingTokenLandingLatch>,
@@ -341,12 +447,14 @@ export function resolveEffectiveTokenPlayers(
     playerId: number;
     path: ReadonlyArray<number>;
     stepIndex: number;
-  } | null
+  } | null,
+  scratch?: EffectiveTokenPlayersScratch
 ): PlayerState[] {
   if (latches.size > 0) {
-    const validIds = new Set<number>();
-    for (const p of players) {
-      validIds.add(p.id);
+    _scratchEffectiveValidIds.clear();
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      _scratchEffectiveValidIds.add(p.id);
       const latch = latches.get(p.id);
       if (!latch) continue;
       if (
@@ -357,8 +465,8 @@ export function resolveEffectiveTokenPlayers(
         latches.delete(p.id);
       }
     }
-    for (const latchedId of Array.from(latches.keys())) {
-      if (!validIds.has(latchedId)) {
+    for (const latchedId of latches.keys()) {
+      if (!_scratchEffectiveValidIds.has(latchedId)) {
         latches.delete(latchedId);
       }
     }
@@ -366,6 +474,49 @@ export function resolveEffectiveTokenPlayers(
 
   if (latches.size === 0 && !activeHop) {
     return players as PlayerState[];
+  }
+
+  if (scratch) {
+    let changed = false;
+    scratch.out.length = players.length;
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      let overrideTile: number | undefined;
+      if (activeHop && activeHop.playerId === p.id) {
+        if (
+          activeHop.path.length > 0 &&
+          activeHop.stepIndex >= activeHop.path.length - 1
+        ) {
+          overrideTile = activeHop.path[activeHop.path.length - 1];
+        }
+      } else {
+        const latch = latches.get(p.id);
+        if (latch) {
+          overrideTile = latch.targetTile;
+        }
+      }
+      if (overrideTile !== undefined && p.position !== overrideTile) {
+        let slot = scratch.overrides[i];
+        if (!slot) {
+          slot = { ...p };
+          scratch.overrides[i] = slot;
+        } else {
+          Object.assign(slot, p);
+          slot.teamId = p.teamId;
+          slot.evenOddCharges = p.evenOddCharges;
+          slot.rerollCharges = p.rerollCharges;
+          slot.onlineConnected = p.onlineConnected;
+          slot.onlineBotTakeover = p.onlineBotTakeover;
+          slot.cosmetics = p.cosmetics;
+        }
+        slot.position = overrideTile;
+        scratch.out[i] = slot;
+        changed = true;
+      } else {
+        scratch.out[i] = p;
+      }
+    }
+    return changed ? scratch.out : (players as PlayerState[]);
   }
 
   let changed = false;
@@ -395,7 +546,7 @@ export function resolveEffectiveTokenPlayers(
   return changed ? next : (players as PlayerState[]);
 }
 
-export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCanvasProps>(
+const MonopolyCanvasInner = React.forwardRef<MonopolyCanvasHandle, MonopolyCanvasProps>(
   (
     {
       players,
@@ -405,7 +556,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       activePlayerId,
       boardModifiers,
       matchMode = 'FFA',
-      turnTimeLeft,
+      initialTurnTimeLeft = TURN_COUNTDOWN_SECONDS,
       turnCount = 1,
       activeSpeechText = null,
       currencyStyle = 'mixed',
@@ -459,8 +610,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
     const matchModeRef = useRef<MatchMode>(matchMode);
     matchModeRef.current = matchMode;
 
-    const turnTimeLeftRef = useRef(turnTimeLeft);
-    turnTimeLeftRef.current = turnTimeLeft;
+    const turnTimeLeftRef = useRef(initialTurnTimeLeft);
 
     const turnCountRef = useRef(turnCount);
     turnCountRef.current = turnCount;
@@ -625,40 +775,9 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       activePlayerId,
       players,
       debtPlayerId,
-      turnTimeLeft,
       turnCount,
       activeSpeechText,
     ]);
-
-    const computeTokenRestWorldPos = (
-      playerId: number,
-      tileIdx: number,
-      allPlayers: PlayerState[]
-    ): THREE.Vector3 => {
-      const tf = getTileTransform(tileIdx);
-      const coLocated = allPlayers
-        .filter((p) => !p.bankrupt && p.position === tileIdx)
-        .sort((a, b) => a.id - b.id);
-      const slotIdx = Math.max(
-        0,
-        coLocated.findIndex((p) => p.id === playerId)
-      );
-      const { dx, dz } = getTokenSlotOffset(slotIdx, coLocated.length, tf.isCorner);
-      // Offset pawns slightly outward on edge tiles so inner half stays clear for 3D buildings!
-      let outerBiasX = 0;
-      let outerBiasZ = 0;
-      if (!tf.isCorner) {
-        if (tf.side === 'bottom') outerBiasZ = 0.34;
-        else if (tf.side === 'top') outerBiasZ = -0.34;
-        else if (tf.side === 'left') outerBiasX = -0.34;
-        else if (tf.side === 'right') outerBiasX = 0.34;
-      }
-      return new THREE.Vector3(
-        tf.x + dx + outerBiasX,
-        TILE_SURFACE_Y,
-        tf.z + dz + outerBiasZ
-      );
-    };
 
     const clearAllTilePingOverlays = () => {
       for (const timerId of pingTimersRef.current.values()) {
@@ -677,6 +796,14 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
     }, [activeTilePings]);
 
     useImperativeHandle(ref, () => ({
+      updateTurnClock: (seconds: number) => {
+        const next = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+        if (turnTimeLeftRef.current === next) return;
+        turnTimeLeftRef.current = next;
+        if (!isBoardOccludedRef.current) {
+          wakeRenderRef.current?.();
+        }
+      },
       resetCamera: () => {
         resetCameraActionRef.current?.();
         wakeRenderRef.current?.();
@@ -901,12 +1028,11 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
                 null
               );
               prevTok.scale.set(1, 1, 1);
-              prevTok.position.copy(
-                computeTokenRestWorldPos(
-                  prevHop.playerId,
-                  prevFinalTile,
-                  settledPlayers
-                )
+              computeTokenRestWorldPos(
+                prevHop.playerId,
+                prevFinalTile,
+                settledPlayers,
+                prevTok.position
               );
               prevTok.userData.tileIndex = prevFinalTile;
             }
@@ -1897,12 +2023,13 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       let prevCashPlayersSnapshot: PlayerState[] = playersRef.current.map((p) => ({
         ...p,
       }));
-      let prevCashPropsSnapshot: Record<number, PropertyState> = {
+      const prevCashPropsSnapshot: Record<number, PropertyState> = {
         ...propertiesRef.current,
       };
-      let prevBuildingPropsSnapshot: Record<number, PropertyState> = {
+      const prevBuildingPropsSnapshot: Record<number, PropertyState> = {
         ...propertiesRef.current,
       };
+      let prevBuildingMatchMode: MatchMode = matchModeRef.current;
       let prevChampionshipTileIdx: number | null =
         boardModifiersRef.current.championshipTileIndex;
       let prevOutageTiles = new Set<number>(
@@ -1911,6 +2038,51 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       let prevShieldedTiles = new Set<number>(
         boardModifiersRef.current.shieldedTileIndices ?? []
       );
+      let nextOutageTilesScratch = new Set<number>();
+      let nextShieldedTilesScratch = new Set<number>();
+      const validPlayerIdsScratch = new Set<number>();
+      const effectiveTokenPlayersScratch = createEffectiveTokenPlayersScratch();
+      const idleSyncStateScratch = {
+        inJail: false,
+        bankrupt: false,
+        isActiveTurn: false,
+      };
+      const treasurySyncOptions: {
+        debtPlayerId: number | null;
+        reducedMotion: boolean;
+        qualityTier: GraphicsQualityTier;
+      } = {
+        debtPlayerId: null,
+        reducedMotion: false,
+        qualityTier: currentProfile.tier,
+      };
+      const getTileWorldPosForCamera = (tileIdx: number): CameraPoint2 => {
+        const tileEntry = tileEntriesRef.current[tileIdx];
+        if (tileEntry) {
+          _camTilePosScratch.x = tileEntry.group.position.x;
+          _camTilePosScratch.z = tileEntry.group.position.z;
+          return _camTilePosScratch;
+        }
+        const tf = getTileTransform(tileIdx);
+        _camTilePosScratch.x = tf.x;
+        _camTilePosScratch.z = tf.z;
+        return _camTilePosScratch;
+      };
+      const cameraUpdateInput: Parameters<CameraDirector['update']>[0] = {
+        visualAnimDt: 0,
+        viewportWidth: width,
+        viewportHeight: height,
+        cinematicEnabled: cinematicCameraRef.current,
+        qualityTier: currentProfile.tier,
+        reducedMotion: reducedMotionRef.current,
+        isPaused: isPausedRef.current,
+        isDiceRolling: false,
+        activeHop: null,
+        activePlayerPos: null,
+        getTileWorldPos: getTileWorldPosForCamera,
+        cameraPos: camera.position,
+        controlsTarget: controls.target,
+      };
       let prevAnyInJail = playersRef.current.some((p) => !p.bankrupt && p.inJail);
       const prevBankruptMap = new Map<number, boolean>(
         playersRef.current.map((p) => [p.id, p.bankrupt])
@@ -2249,6 +2421,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
 
       let currentNightFactor = nightModeRef.current ? 1 : 0;
       let appliedNightSnapshot = -1;
+      let cachedLightState = computeDayNightLightingState(currentNightFactor);
       let lastRenderedSpeech = '';
 
       const syncPingLabelsProjection = () => {
@@ -2387,9 +2560,10 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           hasActiveMotion = true;
         }
 
-        const lightState = computeDayNightLightingState(currentNightFactor);
         if (Math.abs(appliedNightSnapshot - currentNightFactor) > 0.0005) {
           appliedNightSnapshot = currentNightFactor;
+          cachedLightState = computeDayNightLightingState(currentNightFactor);
+          const lightState = cachedLightState;
           sceneShadowCastersMoved = true;
           (scene.background as THREE.Color).setHex(lightState.skyHex);
           nightPalette.skyDomeUniforms.uNightFactor.value = currentNightFactor;
@@ -2434,16 +2608,16 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
             ? 0.94 + Math.sin(elapsed * 2.7) * 0.06
             : 0.97;
           nightPalette.houseWindowMat.emissiveIntensity =
-            lightState.windowEmissiveIntensity * gentleShimmer;
+            cachedLightState.windowEmissiveIntensity * gentleShimmer;
           nightPalette.hotelWindowMat.emissiveIntensity =
-            lightState.windowEmissiveIntensity * 1.15;
+            cachedLightState.windowEmissiveIntensity * 1.15;
           nightPalette.hotelBeaconMat.emissiveIntensity =
-            lightState.windowEmissiveIntensity *
+            cachedLightState.windowEmissiveIntensity *
             (animateAmbient ? 0.95 + Math.sin(elapsed * 4.2) * 0.18 : 1.0);
           nightPalette.streetLampBulbMat.emissiveIntensity =
-            lightState.lampBulbEmissiveIntensity;
+            cachedLightState.lampBulbEmissiveIntensity;
           nightPalette.lanternSilkMat.emissiveIntensity =
-            lightState.windowEmissiveIntensity *
+            cachedLightState.windowEmissiveIntensity *
             (animateAmbient ? 0.85 + Math.sin(elapsed * 3.1) * 0.1 : 0.92);
           nightPalette.fountainWaterMat.emissiveIntensity = currentNightFactor * 1.1;
           nightPalette.tokenHeadlightMat.emissiveIntensity = currentNightFactor * 2.4;
@@ -2458,9 +2632,12 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         }
 
         // 1. Sync Stylized 3D Character Pawns (Blender rigged .glb with instant procedural fallback)
-        const validIds = new Set(currentPlayers.map((p) => p.id));
-        for (const [id] of tokenGroupsRef.current.entries()) {
-          if (!validIds.has(id)) {
+        validPlayerIdsScratch.clear();
+        for (let i = 0; i < currentPlayers.length; i++) {
+          validPlayerIdsScratch.add(currentPlayers[i].id);
+        }
+        for (const id of tokenGroupsRef.current.keys()) {
+          if (!validPlayerIdsScratch.has(id)) {
             characterRigs.removePlayer(id);
             tokenGroupsRef.current.delete(id);
             transparentListDirty = true;
@@ -2475,14 +2652,21 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           currentPlayers,
           pendingTileLatchesRef.current,
           nowMs,
-          activeHopAnimRef.current
+          activeHopAnimRef.current,
+          effectiveTokenPlayersScratch
         );
 
-        for (const p of effectiveTokenPlayers) {
+        for (let i = 0; i < effectiveTokenPlayers.length; i++) {
+          const p = effectiveTokenPlayers[i];
           const prevToken = tokenGroupsRef.current.get(p.id);
           const fallbackStartPos = prevToken
             ? prevToken.position
-            : computeTokenRestWorldPos(p.id, p.position, effectiveTokenPlayers);
+            : computeTokenRestWorldPos(
+                p.id,
+                p.position,
+                effectiveTokenPlayers,
+                _scratchTokenRestPos
+              );
           const token = characterRigs.ensurePlayerToken(p, fallbackStartPos);
           if (!prevToken || prevToken !== token) {
             tokenGroupsRef.current.set(p.id, token);
@@ -2500,11 +2684,10 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           }
           prevBankruptMap.set(p.id, p.bankrupt);
 
-          characterRigs.syncIdleState(p.id, {
-            inJail: p.inJail,
-            bankrupt: p.bankrupt,
-            isActiveTurn: p.id === activePlayerIdRef.current,
-          });
+          idleSyncStateScratch.inJail = p.inJail;
+          idleSyncStateScratch.bankrupt = p.bankrupt;
+          idleSyncStateScratch.isActiveTurn = p.id === activePlayerIdRef.current;
+          characterRigs.syncIdleState(p.id, idleSyncStateScratch);
 
           const ceremonyPose = endgameCeremony.getCeremonyPawnPose(p.id);
           const bankruptExiting = endgameCeremony.isBankruptcyExiting(p.id);
@@ -2552,7 +2735,8 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
               const targetPos = computeTokenRestWorldPos(
                 p.id,
                 p.position,
-                effectiveTokenPlayers
+                effectiveTokenPlayers,
+                _scratchTokenRestPos
               );
               token.userData.tileIndex = p.position;
               const alpha = simDt > 0 ? 1 - Math.exp(-12 * simDt) : 0;
@@ -2584,9 +2768,17 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           }
         }
 
-        const activeP = currentPlayers.find(
-          (p) => p.id === activePlayerIdRef.current && !p.bankrupt
-        );
+        let activeP: PlayerState | null = null;
+        const activePid = activePlayerIdRef.current;
+        if (activePid !== null) {
+          for (let i = 0; i < currentPlayers.length; i++) {
+            const pl = currentPlayers[i];
+            if (pl.id === activePid && !pl.bankrupt) {
+              activeP = pl;
+              break;
+            }
+          }
+        }
         if (activeP && activeRingRef.current && !activeHopAnimRef.current) {
           const tok = tokenGroupsRef.current.get(activeP.id);
           if (tok) {
@@ -2638,18 +2830,31 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
         // 2. Sync Full-Color Ownership 3D Buildings, Shield Badges, Level Badges & Outer Live Rent Tabs
         const isDocHiddenNow = typeof document !== 'undefined' && document.hidden;
         let allPropsUnowned = true;
-        for (const k of Object.keys(currentProps)) {
-          if (currentProps[Number(k)]?.ownerId !== null) {
+        for (let idx = 0; idx < TOTAL_TILES; idx++) {
+          const prop = currentProps[idx];
+          if (prop && prop.ownerId !== null) {
             allPropsUnowned = false;
             break;
           }
         }
-        const allPlayersAtFreshStart =
-          currentPlayers.length > 0 &&
-          currentPlayers.every((p) => p.position === 0 && p.laps === 0 && !p.bankrupt);
-        const hadDisplayedOwnership = tileEntriesRef.current.some(
-          (e) => e.displayedLevel >= 0
-        );
+        let allPlayersAtFreshStart = currentPlayers.length > 0;
+        if (allPlayersAtFreshStart) {
+          for (let i = 0; i < currentPlayers.length; i++) {
+            const p = currentPlayers[i];
+            if (p.position !== 0 || p.laps !== 0 || p.bankrupt) {
+              allPlayersAtFreshStart = false;
+              break;
+            }
+          }
+        }
+        let hadDisplayedOwnership = false;
+        const tileEntriesList = tileEntriesRef.current;
+        for (let i = 0; i < tileEntriesList.length; i++) {
+          if (tileEntriesList[i].displayedLevel >= 0) {
+            hadDisplayedOwnership = true;
+            break;
+          }
+        }
         const isFreshReset =
           allPropsUnowned && allPlayersAtFreshStart && hadDisplayedOwnership;
         if (isFreshReset) {
@@ -2657,22 +2862,34 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           specialEvents.cancelAll();
           endgameCeremony.cancelAll();
           prevBankruptMap.clear();
-          for (const pl of currentPlayers) {
+          for (let i = 0; i < currentPlayers.length; i++) {
+            const pl = currentPlayers[i];
             prevBankruptMap.set(pl.id, pl.bankrupt);
           }
           hasHydratedBoardBuildings = false;
           prevChampionshipTileIdx = currentMods.championshipTileIndex;
-          prevOutageTiles = new Set(currentMods.outageTileIndices ?? []);
-          prevShieldedTiles = new Set(currentMods.shieldedTileIndices ?? []);
-          prevAnyInJail = currentPlayers.some((p) => !p.bankrupt && p.inJail);
+          refillNumberSet(prevOutageTiles, currentMods.outageTileIndices);
+          refillNumberSet(prevShieldedTiles, currentMods.shieldedTileIndices);
+          prevAnyInJail = false;
+          for (let i = 0; i < currentPlayers.length; i++) {
+            const p = currentPlayers[i];
+            if (!p.bankrupt && p.inJail) {
+              prevAnyInJail = true;
+              break;
+            }
+          }
         }
 
-        for (const entry of tileEntriesRef.current) {
+        refillNumberSet(nextOutageTilesScratch, currentMods.outageTileIndices);
+        refillNumberSet(nextShieldedTilesScratch, currentMods.shieldedTileIndices);
+
+        for (let entryIdx = 0; entryIdx < tileEntriesList.length; entryIdx++) {
+          const entry = tileEntriesList[entryIdx];
           const propState = currentProps[entry.index];
           const tileDef = BOARD_TILES[entry.index];
           const owner =
             propState && propState.ownerId !== null
-              ? currentPlayers.find((pl) => pl.id === propState.ownerId) || null
+              ? findPlayerById(currentPlayers, propState.ownerId)
               : null;
 
           const isSel = selectedIdx === entry.index;
@@ -2690,8 +2907,8 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           const isOwned = Boolean(owner && propState && propState.ownerId !== null);
           const targetLevel = isOwned && propState ? propState.level : -1;
 
-          const isOutage = Boolean(currentMods.outageTileIndices?.includes(entry.index));
-          const isShielded = Boolean(currentMods.shieldedTileIndices?.includes(entry.index));
+          const isOutage = nextOutageTilesScratch.has(entry.index);
+          const isShielded = nextShieldedTilesScratch.has(entry.index);
 
           // Sync Protruding 3D Outer Price / Live Rent Tab
           if (entry.priceTab && tileDef) {
@@ -2982,44 +3199,55 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           }
         }
 
-        const nextOutageTiles = new Set(currentMods.outageTileIndices ?? []);
-        const nextShieldedTiles = new Set(currentMods.shieldedTileIndices ?? []);
-        const anyInJailNow = currentPlayers.some((p) => !p.bankrupt && p.inJail);
+        let anyInJailNow = false;
+        for (let i = 0; i < currentPlayers.length; i++) {
+          const p = currentPlayers[i];
+          if (!p.bankrupt && p.inJail) {
+            anyInJailNow = true;
+            break;
+          }
+        }
+        const currentMatchMode = matchModeRef.current;
+        const buildingPropsChanged =
+          prevBuildingMatchMode !== currentMatchMode ||
+          hasPropertySnapshotChanged(prevBuildingPropsSnapshot, currentProps);
 
         if (hasHydratedBoardBuildings && !isFreshReset) {
-          const completedMonopolies = detectNewlyCompletedMonopolies(
-            prevBuildingPropsSnapshot,
-            currentProps,
-            currentPlayers,
-            matchModeRef.current
-          );
-          if (completedMonopolies.length > 0) {
-            for (const mono of completedMonopolies) {
-              const targets = mono.tileIndices.map((tIdx) => {
-                const e = tileEntriesRef.current[tIdx];
-                const tf = getTileTransform(tIdx);
-                return {
-                  tileIndex: tIdx,
-                  suite: e?.buildingSuite ?? null,
-                  worldX: e ? e.group.position.x : tf.x,
-                  worldZ: e ? e.group.position.z : tf.z,
-                };
-              });
-              buildingAnimator.playMonopolyWave(mono.group, targets, mono.colorHex);
+          if (buildingPropsChanged) {
+            const completedMonopolies = detectNewlyCompletedMonopolies(
+              prevBuildingPropsSnapshot,
+              currentProps,
+              currentPlayers,
+              currentMatchMode
+            );
+            if (completedMonopolies.length > 0) {
+              for (const mono of completedMonopolies) {
+                const targets = mono.tileIndices.map((tIdx) => {
+                  const e = tileEntriesRef.current[tIdx];
+                  const tf = getTileTransform(tIdx);
+                  return {
+                    tileIndex: tIdx,
+                    suite: e?.buildingSuite ?? null,
+                    worldX: e ? e.group.position.x : tf.x,
+                    worldZ: e ? e.group.position.z : tf.z,
+                  };
+                });
+                buildingAnimator.playMonopolyWave(mono.group, targets, mono.colorHex);
+              }
+              if (!isDocHiddenNow) {
+                soundEngine.playMonopolyChime();
+              }
             }
-            if (!isDocHiddenNow) {
-              soundEngine.playMonopolyChime();
-            }
-          }
 
-          const brinkAlerts = detectNewlyReachedBrinkTiles(
-            prevBuildingPropsSnapshot,
-            currentProps,
-            currentPlayers,
-            matchModeRef.current
-          );
-          for (const brink of brinkAlerts) {
-            specialEvents.playBrinkPulse(brink.tileIndices, brink.colorHex);
+            const brinkAlerts = detectNewlyReachedBrinkTiles(
+              prevBuildingPropsSnapshot,
+              currentProps,
+              currentPlayers,
+              currentMatchMode
+            );
+            for (const brink of brinkAlerts) {
+              specialEvents.playBrinkPulse(brink.tileIndices, brink.colorHex);
+            }
           }
 
           if (
@@ -3045,7 +3273,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
             }
           }
 
-          for (const tIdx of nextOutageTiles) {
+          for (const tIdx of nextOutageTilesScratch) {
             if (!prevOutageTiles.has(tIdx)) {
               const e = tileEntriesRef.current[tIdx];
               const tf = getTileTransform(tIdx);
@@ -3059,7 +3287,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
             }
           }
 
-          for (const tIdx of nextShieldedTiles) {
+          for (const tIdx of nextShieldedTilesScratch) {
             if (!prevShieldedTiles.has(tIdx)) {
               const e = tileEntriesRef.current[tIdx];
               const tf = getTileTransform(tIdx);
@@ -3075,7 +3303,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           }
 
           for (const tIdx of prevShieldedTiles) {
-            if (!nextShieldedTiles.has(tIdx)) {
+            if (!nextShieldedTilesScratch.has(tIdx)) {
               const ownerId = currentProps[tIdx]?.ownerId;
               if (ownerId !== null && ownerId !== undefined) {
                 const e = tileEntriesRef.current[tIdx];
@@ -3109,12 +3337,19 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           elapsed,
           animateAmbient && !reducedMotionRef.current
         );
-        prevOutageTiles = nextOutageTiles;
-        prevShieldedTiles = nextShieldedTiles;
+        const swappedOutage = prevOutageTiles;
+        prevOutageTiles = nextOutageTilesScratch;
+        nextOutageTilesScratch = swappedOutage;
+        const swappedShielded = prevShieldedTiles;
+        prevShieldedTiles = nextShieldedTilesScratch;
+        nextShieldedTilesScratch = swappedShielded;
         prevAnyInJail = anyInJailNow;
         prevChampionshipTileIdx = currentMods.championshipTileIndex;
+        if (buildingPropsChanged || isFreshReset || !hasHydratedBoardBuildings) {
+          syncPropertySnapshotInPlace(prevBuildingPropsSnapshot, currentProps);
+          prevBuildingMatchMode = currentMatchMode;
+        }
         hasHydratedBoardBuildings = true;
-        prevBuildingPropsSnapshot = { ...currentProps };
 
         // 3. Advance cannon-es Rigid-Body 3D Dice trajectory & synchronized collision SFX (classic smooth roll)
         const diceAnim = activeDiceAnimRef.current;
@@ -3217,9 +3452,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
               characterRigs.onHopStep(hopAnim.playerId, kin.phase, isCornerStep);
 
               if (u >= 1) {
-                const hopPlayer = currentPlayers.find(
-                  (p) => p.id === hopAnim.playerId
-                );
+                const hopPlayer = findPlayerById(currentPlayers, hopAnim.playerId);
                 diceEffects.triggerStepDust(
                   hopAnim.toVec.x,
                   hopAnim.toVec.z,
@@ -3248,10 +3481,14 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
                       currentPlayers,
                       pendingTileLatchesRef.current,
                       nowMs,
-                      hopAnim
+                      hopAnim,
+                      effectiveTokenPlayersScratch
                     );
-                    hopAnim.toVec.copy(
-                      computeTokenRestWorldPos(hopAnim.playerId, nextTileIdx, simulatedPlayers)
+                    computeTokenRestWorldPos(
+                      hopAnim.playerId,
+                      nextTileIdx,
+                      simulatedPlayers,
+                      hopAnim.toVec
                     );
                   } else {
                     const nextTf = getTileTransform(nextTileIdx);
@@ -3333,33 +3570,28 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
             }
           }
           prevCashPlayersSnapshot = currentPlayers.map((p) => ({ ...p }));
-          prevCashPropsSnapshot = { ...currentProps };
-        } else {
+          syncPropertySnapshotInPlace(prevCashPropsSnapshot, currentProps);
+        } else if (hasPropertySnapshotChanged(prevCashPropsSnapshot, currentProps)) {
           // Keep property snapshot synced across zero-cash mutations (e.g. EARTHQUAKE)
-          for (const key of Object.keys(currentProps)) {
-            const idx = Number(key);
-            const prevP = prevCashPropsSnapshot[idx];
-            const currP = currentProps[idx];
-            if (!prevP || prevP.ownerId !== currP.ownerId || prevP.level !== currP.level) {
-              prevCashPropsSnapshot = { ...currentProps };
-              break;
-            }
-          }
+          syncPropertySnapshotInPlace(prevCashPropsSnapshot, currentProps);
         }
 
-        const activeSlotIdx = Math.max(
-          0,
-          currentPlayers.findIndex((p) => p.id === activePlayerIdRef.current)
-        );
+        let activeSlotIdx = 0;
+        const activeSlotTargetId = activePlayerIdRef.current;
+        for (let i = 0; i < currentPlayers.length; i++) {
+          if (currentPlayers[i].id === activeSlotTargetId) {
+            activeSlotIdx = i;
+            break;
+          }
+        }
+        treasurySyncOptions.debtPlayerId = debtPlayerIdRef.current;
+        treasurySyncOptions.reducedMotion = reducedMotionRef.current;
+        treasurySyncOptions.qualityTier = currentProfile.tier;
         treasury.syncVaults(
           currentPlayers,
           currencyStyleRef.current,
           activeSlotIdx,
-          {
-            debtPlayerId: debtPlayerIdRef.current,
-            reducedMotion: reducedMotionRef.current,
-            qualityTier: currentProfile.tier,
-          }
+          treasurySyncOptions
         );
         const treasuryWasActive = cashStateChanged || treasury.hasActiveAnimations();
         treasury.update(animDt, elapsed);
@@ -3426,32 +3658,17 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
           }
         }
 
-        const camResult = cameraDirector.update({
-          visualAnimDt: animDt,
-          viewportWidth: cw,
-          viewportHeight: ch,
-          cinematicEnabled: cinematicCameraRef.current,
-          qualityTier: currentProfile.tier,
-          reducedMotion: reducedMotionRef.current,
-          isPaused: isPausedRef.current,
-          isDiceRolling: Boolean(activeDiceAnimRef.current),
-          activeHop: hopInput,
-          activePlayerPos: playerPosInput,
-          getTileWorldPos: (tileIdx: number) => {
-            const tileEntry = tileEntriesRef.current[tileIdx];
-            if (tileEntry) {
-              _camTilePosScratch.x = tileEntry.group.position.x;
-              _camTilePosScratch.z = tileEntry.group.position.z;
-              return _camTilePosScratch;
-            }
-            const tf = getTileTransform(tileIdx);
-            _camTilePosScratch.x = tf.x;
-            _camTilePosScratch.z = tf.z;
-            return _camTilePosScratch;
-          },
-          cameraPos: camera.position,
-          controlsTarget: controls.target,
-        });
+        cameraUpdateInput.visualAnimDt = animDt;
+        cameraUpdateInput.viewportWidth = cw;
+        cameraUpdateInput.viewportHeight = ch;
+        cameraUpdateInput.cinematicEnabled = cinematicCameraRef.current;
+        cameraUpdateInput.qualityTier = currentProfile.tier;
+        cameraUpdateInput.reducedMotion = reducedMotionRef.current;
+        cameraUpdateInput.isPaused = isPausedRef.current;
+        cameraUpdateInput.isDiceRolling = Boolean(activeDiceAnimRef.current);
+        cameraUpdateInput.activeHop = hopInput;
+        cameraUpdateInput.activePlayerPos = playerPosInput;
+        const camResult = cameraDirector.update(cameraUpdateInput);
         if (camResult.shot !== lastCameraShotDataset) {
           lastCameraShotDataset = camResult.shot;
           renderer.domElement.dataset.cameraShot = camResult.shot;
@@ -3954,4 +4171,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
   }
 );
 
+MonopolyCanvasInner.displayName = 'MonopolyCanvas';
+
+export const MonopolyCanvas = React.memo(MonopolyCanvasInner);
 MonopolyCanvas.displayName = 'MonopolyCanvas';
