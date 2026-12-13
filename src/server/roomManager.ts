@@ -804,7 +804,8 @@ export class OnlineRoomManager {
 
   private buildRoomSnapshot(
     room: RoomRecord,
-    recipientParticipantId?: string
+    recipientParticipantId?: string,
+    options?: { includeChatHistory?: boolean }
   ): OnlineRoomSnapshot {
     const activeHumans = room.humans.filter((h) => !h.explicitlyLeft);
     const usedByHumans = new Set(activeHumans.map((h) => h.tokenType));
@@ -903,16 +904,20 @@ export class OnlineRoomManager {
         }
       : null;
 
-    const recipientSeat = recipientParticipantId
-      ? room.humans.find((h) => h.participantId === recipientParticipantId && !h.explicitlyLeft)
-      : undefined;
-    const recipientTeamId = this.getSeatTeamId(room, recipientSeat);
-    const chatHistory =
-      room.matchMode === 'TEAMS_2V2' && recipientTeamId !== undefined
-        ? [...room.allChatHistory, ...room.teamChatHistory[recipientTeamId]].sort(
-            (a, b) => a.id - b.id
-          )
-        : [...room.allChatHistory];
+    const includeChatHistory = options?.includeChatHistory ?? true;
+    let chatHistory: RoomChatMessage[] | undefined;
+    if (includeChatHistory) {
+      const recipientSeat = recipientParticipantId
+        ? room.humans.find((h) => h.participantId === recipientParticipantId && !h.explicitlyLeft)
+        : undefined;
+      const recipientTeamId = this.getSeatTeamId(room, recipientSeat);
+      chatHistory =
+        room.matchMode === 'TEAMS_2V2' && recipientTeamId !== undefined
+          ? [...room.allChatHistory, ...room.teamChatHistory[recipientTeamId]].sort(
+              (a, b) => a.id - b.id
+            )
+          : [...room.allChatHistory];
+    }
 
     return {
       roomCode: room.roomCode,
@@ -948,7 +953,7 @@ export class OnlineRoomManager {
             expiresAt: room.pendingTakeoverRequest.expiresAt,
           }
         : null,
-      chatHistory,
+      ...(chatHistory !== undefined ? { chatHistory } : {}),
       seriesStandings: Array.from(room.seriesStandings.values(), (entry) => ({ ...entry })).sort(
         (a, b) =>
           b.seriesPoints - a.seriesPoints ||
@@ -961,7 +966,11 @@ export class OnlineRoomManager {
     };
   }
 
-  private broadcastSnapshot(room: RoomRecord): void {
+  private broadcastSnapshot(
+    room: RoomRecord,
+    options?: { includeChatHistory?: boolean }
+  ): void {
+    const includeChatHistory = options?.includeChatHistory ?? room.status === 'lobby';
     for (const h of room.humans) {
       if (h.connected && h.clientId && !h.explicitlyLeft) {
         this.sendMessage(h.clientId, {
@@ -969,7 +978,7 @@ export class OnlineRoomManager {
           yourParticipantId: h.participantId,
           yourSeatIndex: h.seatIndex,
           yourPlayerId: h.playerId,
-          snapshot: this.buildRoomSnapshot(room, h.participantId),
+          snapshot: this.buildRoomSnapshot(room, h.participantId, { includeChatHistory }),
         });
       }
     }
@@ -980,7 +989,7 @@ export class OnlineRoomManager {
           yourParticipantId: s.participantId,
           yourSeatIndex: null,
           yourPlayerId: null,
-          snapshot: this.buildRoomSnapshot(room, s.participantId),
+          snapshot: this.buildRoomSnapshot(room, s.participantId, { includeChatHistory }),
         });
       }
     }
@@ -2493,7 +2502,7 @@ export class OnlineRoomManager {
         targetPlayer.color,
         'positive'
       );
-      this.broadcastSnapshot(room);
+      this.broadcastSnapshot(room, { includeChatHistory: true });
       return;
     }
 
