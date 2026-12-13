@@ -37,7 +37,7 @@ import {
 import {
   readPrefersReducedMotion,
   subscribePrefersReducedMotion,
-} from '../three/animationDirector';
+} from '../utils/motionPrefs';
 import { CurrencyStyleIcon } from './CurrencyStyleBadge';
 import {
   Emote3DIcon,
@@ -47,10 +47,8 @@ import {
   Taunt3DItemIcon,
 } from './EmoteAndTaunt3D';
 import { TileStatusMiniIcon } from './GameUiPrimitives';
-import {
-  PlayerAvatar3D,
-  subscribeAvatarMoodBurst,
-} from './PlayerAvatar3D';
+import { subscribeAvatarMoodBurst } from '../utils/avatarBridge';
+import { PlayerAvatar3D } from './PlayerAvatar3D';
 
 interface PlayerHUDProps {
   players: PlayerState[];

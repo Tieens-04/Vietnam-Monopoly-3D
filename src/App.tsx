@@ -1,32 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, Clock, Copy, Gamepad2, Globe, X } from 'lucide-react';
 import { soundEngine } from './audio/soundEngine';
-import { AccountShopModal } from './components/AccountShopModal';
-import { ActionDock, ActionDockMenuKind } from './components/ActionDock';
-import { AvatarTauntFlight, AvatarTauntOverlay } from './components/AvatarTauntOverlay';
-import {
-  BuyoutDecisionModal,
-  ChampionshipDecisionModal,
-  RulebookModal,
-  TacticalCardTargetModal,
-  UpgradeDecisionModal,
-  WorldTourPrompt,
-} from './components/BusinessTourActionModals';
+import type { ActionDockMenuKind } from './components/ActionDock';
+import type { AvatarTauntFlight } from './components/AvatarTauntOverlay';
 import { getEmote3DMeta, parseEmote3DKey } from './components/EmoteAndTaunt3D';
-import { MonopolyCanvas, MonopolyCanvasHandle } from './components/MonopolyCanvas';
-import { OnlineChatDrawer } from './components/OnlineChatDrawer';
-import { emitAvatarMoodBurst, setAvatarGraphicsTier } from './components/PlayerAvatar3D';
-import { PlayerHUD } from './components/PlayerHUD';
+import { MatchClockPill } from './components/MatchClockPill';
+import type { MonopolyCanvasHandle } from './components/MonopolyCanvas';
 import { StartModal } from './components/StartModal';
-import {
-  AssetManagementModal,
-  BuyDecisionModal,
-  LuckCardModal,
-  PauseModal,
-  TileInspectorCard,
-  VictoryModal,
-} from './components/TileModalAndDialogs';
-import { VoiceControlBar } from './components/VoiceControlBar';
 import {
   BOARD_TILES,
   CHANCE_CARDS,
@@ -149,11 +129,13 @@ import {
 } from './game/matchTurnEngine';
 import { useGlobalBoardHotkeys } from './hooks/useGlobalBoardHotkeys';
 import { useOfflineMatchController } from './hooks/useOfflineMatchController';
-import { readPrefersReducedMotion } from './three/animationDirector';
+import { emitAvatarMoodBurst, setAvatarGraphicsTier } from './utils/avatarBridge';
 import {
   loadSavedCinematicCameraPref,
   saveCinematicCameraPref,
-} from './three/cameraDirector';
+} from './utils/cameraPrefs';
+import { CountdownStore, createCountdownStore } from './utils/matchClockStore';
+import { readPrefersReducedMotion } from './utils/motionPrefs';
 import { fetchBotQuip } from './utils/botQuipClient';
 import { useAccountSession } from './utils/accountClient';
 import {
@@ -223,11 +205,82 @@ function shuffleCards<T>(arr: T[]): T[] {
   return copy;
 }
 
-function formatCountdownClock(seconds: number): string {
-  const clamped = Math.max(0, Math.floor(seconds));
-  const mins = Math.floor(clamped / 60);
-  const secs = clamped % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+const LazyMonopolyCanvas = lazy(() =>
+  import('./components/MonopolyCanvas').then((m) => ({ default: m.MonopolyCanvas }))
+);
+const LazyPlayerHUD = lazy(() =>
+  import('./components/PlayerHUD').then((m) => ({ default: m.PlayerHUD }))
+);
+const LazyAvatarTauntOverlay = lazy(() =>
+  import('./components/AvatarTauntOverlay').then((m) => ({ default: m.AvatarTauntOverlay }))
+);
+const LazyActionDock = lazy(() =>
+  import('./components/ActionDock').then((m) => ({ default: m.ActionDock }))
+);
+const LazyAccountShopModal = lazy(() =>
+  import('./components/AccountShopModal').then((m) => ({ default: m.AccountShopModal }))
+);
+const LazyOnlineChatDrawer = lazy(() =>
+  import('./components/OnlineChatDrawer').then((m) => ({ default: m.OnlineChatDrawer }))
+);
+const LazyVoiceControlBar = lazy(() =>
+  import('./components/VoiceControlBar').then((m) => ({ default: m.VoiceControlBar }))
+);
+const LazyRulebookModal = lazy(() =>
+  import('./components/RulebookModal').then((m) => ({ default: m.RulebookModal }))
+);
+const LazyVictoryModal = lazy(() =>
+  import('./components/VictoryModal').then((m) => ({ default: m.VictoryModal }))
+);
+const LazyAssetManagementModal = lazy(() =>
+  import('./components/TileModalAndDialogs').then((m) => ({ default: m.AssetManagementModal }))
+);
+const LazyBuyDecisionModal = lazy(() =>
+  import('./components/TileModalAndDialogs').then((m) => ({ default: m.BuyDecisionModal }))
+);
+const LazyLuckCardModal = lazy(() =>
+  import('./components/TileModalAndDialogs').then((m) => ({ default: m.LuckCardModal }))
+);
+const LazyPauseModal = lazy(() =>
+  import('./components/TileModalAndDialogs').then((m) => ({ default: m.PauseModal }))
+);
+const LazyTileInspectorCard = lazy(() =>
+  import('./components/TileModalAndDialogs').then((m) => ({ default: m.TileInspectorCard }))
+);
+const LazyBuyoutDecisionModal = lazy(() =>
+  import('./components/BusinessTourActionModals').then((m) => ({ default: m.BuyoutDecisionModal }))
+);
+const LazyChampionshipDecisionModal = lazy(() =>
+  import('./components/BusinessTourActionModals').then((m) => ({
+    default: m.ChampionshipDecisionModal,
+  }))
+);
+const LazyTacticalCardTargetModal = lazy(() =>
+  import('./components/BusinessTourActionModals').then((m) => ({
+    default: m.TacticalCardTargetModal,
+  }))
+);
+const LazyUpgradeDecisionModal = lazy(() =>
+  import('./components/BusinessTourActionModals').then((m) => ({
+    default: m.UpgradeDecisionModal,
+  }))
+);
+const LazyWorldTourPrompt = lazy(() =>
+  import('./components/BusinessTourActionModals').then((m) => ({ default: m.WorldTourPrompt }))
+);
+
+function BoardViewportReadySignal({
+  onReadyChange,
+}: {
+  onReadyChange: (ready: boolean) => void;
+}) {
+  useEffect(() => {
+    onReadyChange(true);
+    return () => {
+      onReadyChange(false);
+    };
+  }, [onReadyChange]);
+  return null;
 }
 
 export default function App() {
@@ -348,8 +401,21 @@ export default function App() {
   const [isFreeChampionship, setIsFreeChampionship] = useState<boolean>(false);
   const [pendingTacticalCard, setPendingTacticalCard] =
     useState<TacticalCardActionKind | null>(null);
-  const [turnTimeLeft, setTurnTimeLeft] = useState<number>(TURN_COUNTDOWN_SECONDS);
-  const [matchTimeLeft, setMatchTimeLeft] = useState<number>(initialMatchDuration);
+  const [isTurnTimedOut, setIsTurnTimedOut] = useState<boolean>(false);
+  const [isMatchTimeExpired, setIsMatchTimeExpired] = useState<boolean>(
+    () => initialMatchDuration <= 0
+  );
+  const [isBoardViewportReady, setIsBoardViewportReady] = useState<boolean>(false);
+  const [hasMountedBoard, setHasMountedBoard] = useState<boolean>(() => isAutostart);
+  const offlineTurnTimeLeftRef = useRef<number>(TURN_COUNTDOWN_SECONDS);
+  const onlineTurnTimeLeftRef = useRef<number>(TURN_COUNTDOWN_SECONDS);
+  const viewTurnTimeLeftRef = useRef<number>(TURN_COUNTDOWN_SECONDS);
+  const matchTimeLeftRef = useRef<number>(initialMatchDuration);
+  const onlineMatchTimeLeftRef = useRef<number>(MATCH_DURATION_SECONDS);
+  const matchClockStoreRef = useRef<CountdownStore | null>(null);
+  if (!matchClockStoreRef.current) {
+    matchClockStoreRef.current = createCountdownStore(initialMatchDuration);
+  }
   const getMonotonicNowMs = () =>
     typeof performance !== 'undefined' ? performance.now() : Date.now();
   const matchClockRef = useRef<MonotonicCountdownClock | null>(null);
@@ -477,6 +543,17 @@ export default function App() {
   });
 
   const canvasRef = useRef<MonopolyCanvasHandle | null>(null);
+  const pushTurnTimeLeft = useCallback((seconds: number) => {
+    const next = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+    viewTurnTimeLeftRef.current = next;
+    canvasRef.current?.updateTurnClock(next);
+  }, []);
+  const setCanvasRef = useCallback((handle: MonopolyCanvasHandle | null) => {
+    canvasRef.current = handle;
+    if (handle) {
+      handle.updateTurnClock(viewTurnTimeLeftRef.current);
+    }
+  }, []);
   const activeViewPlayerIdRef = useRef<number | null>(null);
   const viewPlayersForVisualRef = useRef<PlayerState[]>([]);
   const viewScreenStateRef = useRef<GameScreenState>(screenState);
@@ -1090,19 +1167,20 @@ export default function App() {
   const viewIsFreeChampionship = onlineMatch
     ? onlineMatch.isFreeChampionship
     : isFreeChampionship;
-  const [onlineDisplayTimeLeft, setOnlineDisplayTimeLeft] = useState<number>(
-    TURN_COUNTDOWN_SECONDS
-  );
-
   useEffect(() => {
-    if (onlineMatch) {
-      setOnlineDisplayTimeLeft(onlineMatch.turnTimeLeft);
+    if (isOnlineMatch && onlineMatch) {
+      onlineTurnTimeLeftRef.current = onlineMatch.turnTimeLeft;
+      pushTurnTimeLeft(onlineMatch.turnTimeLeft);
+    } else {
+      pushTurnTimeLeft(offlineTurnTimeLeftRef.current);
     }
   }, [
+    isOnlineMatch,
     onlineMatch?.turnTimeLeft,
     onlineMatch?.turnPhase,
     onlineMatch?.turnCount,
     onlineMatch?.activePlayerIndex,
+    pushTurnTimeLeft,
   ]);
 
   useEffect(() => {
@@ -1116,7 +1194,9 @@ export default function App() {
       return;
     }
     const interval = window.setInterval(() => {
-      setOnlineDisplayTimeLeft((prev) => (prev > 0 ? prev - 1 : 0));
+      const next = Math.max(0, onlineTurnTimeLeftRef.current - 1);
+      onlineTurnTimeLeftRef.current = next;
+      pushTurnTimeLeft(next);
     }, 1000);
     return () => window.clearInterval(interval);
   }, [
@@ -1124,35 +1204,33 @@ export default function App() {
     onlineMatch?.turnPhase,
     onlineMatch?.turnCount,
     onlineMatch?.activePlayerIndex,
+    pushTurnTimeLeft,
   ]);
 
-  const viewTurnTimeLeft = isOnlineMatch ? onlineDisplayTimeLeft : turnTimeLeft;
   const viewMatchMode: MatchMode = onlineMatch?.matchMode ?? matchMode;
   const viewTacticalDiceEnabled: boolean = Boolean(
     onlineMatch?.tacticalDiceEnabled ?? tacticalDiceEnabled
   );
-  const [onlineDisplayMatchTimeLeft, setOnlineDisplayMatchTimeLeft] = useState<number>(
-    MATCH_DURATION_SECONDS
-  );
   useEffect(() => {
-    if (onlineMatch) {
-      setOnlineDisplayMatchTimeLeft(onlineMatch.matchTimeLeft);
+    if (isOnlineMatch && onlineMatch) {
+      onlineMatchTimeLeftRef.current = onlineMatch.matchTimeLeft;
+      matchClockStoreRef.current!.setSeconds(onlineMatch.matchTimeLeft);
+    } else {
+      matchClockStoreRef.current!.setSeconds(matchTimeLeftRef.current);
     }
-  }, [onlineMatch?.matchTimeLeft]);
+  }, [isOnlineMatch, onlineMatch?.matchTimeLeft]);
   const isOnlineGameOver = onlineMatch?.turnPhase === 'GAME_OVER';
   useEffect(() => {
     if (!isOnlineMatch || isOnlineGameOver) {
       return;
     }
     const interval = window.setInterval(() => {
-      setOnlineDisplayMatchTimeLeft((prev) => (prev > 0 ? prev - 1 : 0));
+      const next = Math.max(0, onlineMatchTimeLeftRef.current - 1);
+      onlineMatchTimeLeftRef.current = next;
+      matchClockStoreRef.current!.setSeconds(next);
     }, 1000);
     return () => window.clearInterval(interval);
   }, [isOnlineMatch, isOnlineGameOver]);
-
-  const viewMatchTimeLeft = isOnlineMatch
-    ? onlineDisplayMatchTimeLeft
-    : matchTimeLeft;
   const viewDrawnCard = onlineMatch ? onlineMatch.drawnCard : drawnCard;
   const viewPendingDebt = onlineMatch ? onlineMatch.pendingDebt : pendingDebt;
   const viewMatchWinnerResult = onlineMatch
@@ -1181,6 +1259,31 @@ export default function App() {
       setAvatarTauntFlights((prev) => (prev.length > 0 ? [] : prev));
     }
   }, [viewScreenState]);
+
+  useEffect(() => {
+    if (viewScreenState !== 'title') {
+      setHasMountedBoard(true);
+      return;
+    }
+    if (hasMountedBoard) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(
+        () => {
+          void import('./components/MonopolyCanvas');
+        },
+        { timeout: 2500 }
+      );
+      return () => win.cancelIdleCallback?.(idleId);
+    }
+    const timerId = window.setTimeout(() => {
+      void import('./components/MonopolyCanvas');
+    }, 1200);
+    return () => window.clearTimeout(timerId);
+  }, [hasMountedBoard, viewScreenState]);
 
   const viewCurrentPlayer = viewPlayers[viewActivePlayerIndex] || viewPlayers[0];
   activeViewPlayerIdRef.current = viewCurrentPlayer?.id ?? null;
@@ -1444,8 +1547,6 @@ export default function App() {
   selectedDiceChoiceRef.current = selectedDiceChoice;
   const lastDiceRef = useRef(lastDice);
   lastDiceRef.current = lastDice;
-  const matchTimeLeftRef = useRef(matchTimeLeft);
-  matchTimeLeftRef.current = matchTimeLeft;
 
   const commitPlayers = useCallback(
     (updater: PlayerState[] | ((prev: PlayerState[]) => PlayerState[])): PlayerState[] => {
@@ -1491,21 +1592,28 @@ export default function App() {
   const isTurnClockPhaseActive = (phase: TurnPhase): boolean =>
     phase !== 'ROLLING_DICE' && phase !== 'MOVING_TOKEN' && phase !== 'GAME_OVER';
 
-  const commitTurnPhase = useCallback((next: TurnPhase) => {
-    if (!isOnlineMatchRef.current && screenStateRef.current === 'playing' && turnClockRef.current) {
-      const prevActive =
-        !showRulebookModalRef.current && isTurnClockPhaseActive(turnPhaseRef.current);
-      const { remainingSeconds, changed } = turnClockRef.current.advance(
-        getMonotonicNowMs(),
-        prevActive
-      );
-      if (changed) {
-        setTurnTimeLeft(remainingSeconds);
+  const commitTurnPhase = useCallback(
+    (next: TurnPhase) => {
+      if (!isOnlineMatchRef.current && screenStateRef.current === 'playing' && turnClockRef.current) {
+        const prevActive =
+          !showRulebookModalRef.current && isTurnClockPhaseActive(turnPhaseRef.current);
+        const { remainingSeconds, changed } = turnClockRef.current.advance(
+          getMonotonicNowMs(),
+          prevActive
+        );
+        if (changed) {
+          offlineTurnTimeLeftRef.current = remainingSeconds;
+          pushTurnTimeLeft(remainingSeconds);
+          if (remainingSeconds <= 0) {
+            setIsTurnTimedOut(true);
+          }
+        }
       }
-    }
-    turnPhaseRef.current = next;
-    setTurnPhase(next);
-  }, []);
+      turnPhaseRef.current = next;
+      setTurnPhase(next);
+    },
+    [pushTurnTimeLeft]
+  );
 
   const commitScreenState = useCallback((next: GameScreenState) => {
     screenStateRef.current = next;
@@ -1540,8 +1648,9 @@ export default function App() {
 
   // Sync document.body.dataset attributes for testability & state machine contract
   useEffect(() => {
-    document.body.dataset.state = viewScreenState;
-  }, [viewScreenState]);
+    document.body.dataset.state =
+      viewScreenState === 'title' || isBoardViewportReady ? viewScreenState : 'loading';
+  }, [isBoardViewportReady, viewScreenState]);
 
   useEffect(() => {
     document.body.dataset.theme = nightMode ? 'night' : 'day';
@@ -1690,23 +1799,38 @@ export default function App() {
   const resetMatchClock = useCallback((seconds: number) => {
     const next = matchClockRef.current!.reset(seconds, getMonotonicNowMs());
     matchTimeLeftRef.current = next;
-    setMatchTimeLeft(next);
+    matchClockStoreRef.current!.setSeconds(next);
+    setIsMatchTimeExpired(next <= 0);
   }, []);
 
-  const resetTurnClock = useCallback((seconds: number) => {
-    const next = turnClockRef.current!.reset(seconds, getMonotonicNowMs());
-    setTurnTimeLeft(next);
-  }, []);
+  const resetTurnClock = useCallback(
+    (seconds: number) => {
+      const next = turnClockRef.current!.reset(seconds, getMonotonicNowMs());
+      offlineTurnTimeLeftRef.current = next;
+      if (!isOnlineMatchRef.current) {
+        pushTurnTimeLeft(next);
+      }
+      setIsTurnTimedOut(next <= 0);
+    },
+    [pushTurnTimeLeft]
+  );
 
-  const ensureTurnClockFloor = useCallback((minSeconds: number) => {
-    const wasActive =
-      !isOnlineMatchRef.current &&
-      screenStateRef.current === 'playing' &&
-      !showRulebookModalRef.current &&
-      isTurnClockPhaseActive(turnPhaseRef.current);
-    const next = turnClockRef.current!.ensureFloor(minSeconds, getMonotonicNowMs(), wasActive);
-    setTurnTimeLeft(next);
-  }, []);
+  const ensureTurnClockFloor = useCallback(
+    (minSeconds: number) => {
+      const wasActive =
+        !isOnlineMatchRef.current &&
+        screenStateRef.current === 'playing' &&
+        !showRulebookModalRef.current &&
+        isTurnClockPhaseActive(turnPhaseRef.current);
+      const next = turnClockRef.current!.ensureFloor(minSeconds, getMonotonicNowMs(), wasActive);
+      offlineTurnTimeLeftRef.current = next;
+      if (!isOnlineMatchRef.current) {
+        pushTurnTimeLeft(next);
+      }
+      setIsTurnTimedOut(next <= 0);
+    },
+    [pushTurnTimeLeft]
+  );
 
   const dismissBotBubble = useCallback((botId: number) => {
     if (bubbleTimersRef.current[botId]) {
@@ -1980,7 +2104,6 @@ export default function App() {
       logIdRef.current = initLogs.length + 1;
       setLogs(initLogs);
 
-      document.body.dataset.state = 'playing';
       commitScreenState('playing');
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
@@ -3583,7 +3706,10 @@ export default function App() {
       const { remainingSeconds, changed } = clock.advance(getMonotonicNowMs(), active);
       if (changed) {
         matchTimeLeftRef.current = remainingSeconds;
-        setMatchTimeLeft(remainingSeconds);
+        matchClockStoreRef.current!.setSeconds(remainingSeconds);
+        if (remainingSeconds <= 0) {
+          setIsMatchTimeExpired(true);
+        }
       }
     };
 
@@ -3609,7 +3735,7 @@ export default function App() {
       isOnlineMatch ||
       screenState !== 'playing' ||
       turnPhase === 'GAME_OVER' ||
-      matchTimeLeft > 0
+      !isMatchTimeExpired
     ) {
       return;
     }
@@ -3656,7 +3782,7 @@ export default function App() {
     commitScreenState,
     commitTurnPhase,
     isOnlineMatch,
-    matchTimeLeft,
+    isMatchTimeExpired,
     screenState,
     turnPhase,
   ]);
@@ -3711,7 +3837,11 @@ export default function App() {
         phase !== 'GAME_OVER';
       const { remainingSeconds, changed } = clock.advance(getMonotonicNowMs(), active);
       if (changed) {
-        setTurnTimeLeft(remainingSeconds);
+        offlineTurnTimeLeftRef.current = remainingSeconds;
+        pushTurnTimeLeft(remainingSeconds);
+        if (remainingSeconds <= 0) {
+          setIsTurnTimedOut(true);
+        }
       }
     };
 
@@ -3723,10 +3853,10 @@ export default function App() {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [isOnlineMatch, screenState]);
+  }, [isOnlineMatch, pushTurnTimeLeft, screenState]);
 
   useEffect(() => {
-    if (isOnlineMatch || screenState !== 'playing' || turnTimeLeft > 0) return;
+    if (isOnlineMatch || screenState !== 'playing' || !isTurnTimedOut) return;
     const current = playersRef.current[activeIdxRef.current];
     if (!current || current.isBot || current.bankrupt) return;
 
@@ -3811,7 +3941,7 @@ export default function App() {
   }, [
     isOnlineMatch,
     screenState,
-    turnTimeLeft,
+    isTurnTimedOut,
     turnPhase,
     pendingDebt,
     commitPlayers,
@@ -4506,57 +4636,105 @@ export default function App() {
     voiceState.localSpeaking,
   ]);
 
-  const lobbyVoiceBarNode =
-    online.roomSnapshot?.status === 'lobby' ? (
-      <VoiceControlBar
-        voiceState={voiceState}
-        participants={online.roomSnapshot.participants}
-        myParticipantId={online.yourParticipantId}
-        compact={false}
-        popoverOpen={voicePopoverOpen}
-        onPopoverOpenChange={handleVoicePopoverOpenChange}
-        onToggleMic={handleToggleVoiceMic}
-        onSetInputMode={handleSetVoiceInputMode}
-        onSetPushToTalkPressed={handleSetVoicePttPressed}
-        onSetPeerMuted={handleSetVoicePeerMuted}
-        onSetPeerVolume={handleSetVoicePeerVolume}
-        onReconnectVoice={handleReconnectVoice}
-        micDisabled={isSpectatorMicLocked}
-        micDisabledReason="Khán giả chỉ nghe thoại trong lúc ván đấu đang diễn ra"
-      />
-    ) : undefined;
+  const lobbyVoiceBarNode = useMemo(
+    () =>
+      online.roomSnapshot?.status === 'lobby' ? (
+        <Suspense fallback={null}>
+          <LazyVoiceControlBar
+            voiceState={voiceState}
+            participants={online.roomSnapshot.participants}
+            myParticipantId={online.yourParticipantId}
+            compact={false}
+            popoverOpen={voicePopoverOpen}
+            onPopoverOpenChange={handleVoicePopoverOpenChange}
+            onToggleMic={handleToggleVoiceMic}
+            onSetInputMode={handleSetVoiceInputMode}
+            onSetPushToTalkPressed={handleSetVoicePttPressed}
+            onSetPeerMuted={handleSetVoicePeerMuted}
+            onSetPeerVolume={handleSetVoicePeerVolume}
+            onReconnectVoice={handleReconnectVoice}
+            micDisabled={isSpectatorMicLocked}
+            micDisabledReason="Khán giả chỉ nghe thoại trong lúc ván đấu đang diễn ra"
+          />
+        </Suspense>
+      ) : undefined,
+    [
+      handleReconnectVoice,
+      handleSetVoiceInputMode,
+      handleSetVoicePeerMuted,
+      handleSetVoicePeerVolume,
+      handleSetVoicePttPressed,
+      handleToggleVoiceMic,
+      handleVoicePopoverOpenChange,
+      isSpectatorMicLocked,
+      online.roomSnapshot,
+      online.yourParticipantId,
+      voicePopoverOpen,
+      voiceState,
+    ]
+  );
 
-  const matchVoiceBarNode =
-    isOnlineMatch && online.roomSnapshot ? (
-      <VoiceControlBar
-        voiceState={voiceState}
-        participants={online.roomSnapshot.participants}
-        myParticipantId={online.yourParticipantId}
-        compact={true}
-        popoverOpen={voicePopoverOpen}
-        onPopoverOpenChange={handleVoicePopoverOpenChange}
-        onToggleMic={handleToggleVoiceMic}
-        onSetInputMode={handleSetVoiceInputMode}
-        onSetPushToTalkPressed={handleSetVoicePttPressed}
-        onSetPeerMuted={handleSetVoicePeerMuted}
-        onSetPeerVolume={handleSetVoicePeerVolume}
-        onReconnectVoice={handleReconnectVoice}
-        micDisabled={isSpectatorMicLocked}
-        micDisabledReason="Khán giả chỉ nghe thoại trong lúc ván đấu đang diễn ra"
-      />
-    ) : undefined;
+  const matchVoiceBarNode = useMemo(
+    () =>
+      isOnlineMatch && online.roomSnapshot ? (
+        <Suspense fallback={null}>
+          <LazyVoiceControlBar
+            voiceState={voiceState}
+            participants={online.roomSnapshot.participants}
+            myParticipantId={online.yourParticipantId}
+            compact={true}
+            popoverOpen={voicePopoverOpen}
+            onPopoverOpenChange={handleVoicePopoverOpenChange}
+            onToggleMic={handleToggleVoiceMic}
+            onSetInputMode={handleSetVoiceInputMode}
+            onSetPushToTalkPressed={handleSetVoicePttPressed}
+            onSetPeerMuted={handleSetVoicePeerMuted}
+            onSetPeerVolume={handleSetVoicePeerVolume}
+            onReconnectVoice={handleReconnectVoice}
+            micDisabled={isSpectatorMicLocked}
+            micDisabledReason="Khán giả chỉ nghe thoại trong lúc ván đấu đang diễn ra"
+          />
+        </Suspense>
+      ) : undefined,
+    [
+      handleReconnectVoice,
+      handleSetVoiceInputMode,
+      handleSetVoicePeerMuted,
+      handleSetVoicePeerVolume,
+      handleSetVoicePttPressed,
+      handleToggleVoiceMic,
+      handleVoicePopoverOpenChange,
+      isOnlineMatch,
+      isSpectatorMicLocked,
+      online.roomSnapshot,
+      online.yourParticipantId,
+      voicePopoverOpen,
+      voiceState,
+    ]
+  );
 
-  const embeddedOnlineChatNode =
-    online.roomSnapshot &&
-    (online.roomSnapshot.status === 'lobby' || online.roomSnapshot.status === 'gameover') ? (
-      <OnlineChatDrawer
-        variant="embedded"
-        messages={online.chatMessages}
-        myParticipantId={online.yourParticipantId}
-        canUseTeamChannel={canUseTeamChannel}
-        onSendMessage={handleSendChatMessage}
-      />
-    ) : undefined;
+  const embeddedOnlineChatNode = useMemo(
+    () =>
+      online.roomSnapshot &&
+      (online.roomSnapshot.status === 'lobby' || online.roomSnapshot.status === 'gameover') ? (
+        <Suspense fallback={null}>
+          <LazyOnlineChatDrawer
+            variant="embedded"
+            messages={online.chatMessages}
+            myParticipantId={online.yourParticipantId}
+            canUseTeamChannel={canUseTeamChannel}
+            onSendMessage={handleSendChatMessage}
+          />
+        </Suspense>
+      ) : undefined,
+    [
+      canUseTeamChannel,
+      handleSendChatMessage,
+      online.chatMessages,
+      online.roomSnapshot,
+      online.yourParticipantId,
+    ]
+  );
 
   const canShowActiveModals =
     viewScreenState === 'playing' || (isOnlineMatch && viewScreenState === 'paused');
@@ -4571,37 +4749,156 @@ export default function App() {
 
   return (
     <main className="relative h-full w-full overflow-hidden">
-      {/* 1. Isolated 3D Low-Poly Isometric Board Viewport */}
-      <MonopolyCanvas
-        ref={canvasRef}
-        players={viewPlayers}
-        properties={viewProperties}
-        selectedTileIndex={selectedTileIndex}
-        selectableTileIndices={selectableTileIndices}
-        activePlayerId={viewScreenState === 'playing' ? currentPlayer?.id ?? null : null}
-        boardModifiers={viewBoardModifiers}
-        matchMode={viewMatchMode}
-        turnTimeLeft={viewTurnTimeLeft}
-        turnCount={viewTurnCount}
-        activeSpeechText={activeSpeechText}
-        currencyStyle={currencyStyle}
-        graphicsQualityTier={effectiveQualityTier}
-        isBoardOccluded={
-          (viewScreenState !== 'playing' &&
-            viewScreenState !== 'gameover' &&
-            !(isOnlineMatch && viewScreenState === 'paused')) ||
-          accountShopModalTab !== null
-        }
-        isPaused={viewScreenState === 'paused' && !isOnlineMatch}
-        speedMultiplier={speedMultiplier}
-        debtPlayerId={activeDebtPlayerId}
-        cinematicCamera={cinematicCamera}
-        nightMode={nightMode}
-        onSelectTile={handleCanvasTileClick}
-        onPingTile={
-          isOnlineMatch && viewScreenState === 'playing' ? handlePingTile : undefined
-        }
-      />
+      {/* 1. Isolated 3D Low-Poly Isometric Board Viewport (deferred until first match entry, preserved across rematches) */}
+      {!hasMountedBoard ? (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 bg-gradient-to-b from-[#6ec6f5] via-[#a7dcfa] to-[#f4dfb6]"
+        />
+      ) : (
+        <Suspense fallback={null}>
+          <LazyMonopolyCanvas
+            ref={setCanvasRef}
+            players={viewPlayers}
+            properties={viewProperties}
+            selectedTileIndex={selectedTileIndex}
+            selectableTileIndices={selectableTileIndices}
+            activePlayerId={viewScreenState === 'playing' ? currentPlayer?.id ?? null : null}
+            boardModifiers={viewBoardModifiers}
+            matchMode={viewMatchMode}
+            initialTurnTimeLeft={viewTurnTimeLeftRef.current}
+            turnCount={viewTurnCount}
+            activeSpeechText={activeSpeechText}
+            currencyStyle={currencyStyle}
+            graphicsQualityTier={effectiveQualityTier}
+            isBoardOccluded={
+              (viewScreenState !== 'playing' &&
+                viewScreenState !== 'gameover' &&
+                !(isOnlineMatch && viewScreenState === 'paused')) ||
+              accountShopModalTab !== null
+            }
+            isPaused={viewScreenState === 'paused' && !isOnlineMatch}
+            speedMultiplier={speedMultiplier}
+            debtPlayerId={activeDebtPlayerId}
+            cinematicCamera={cinematicCamera}
+            nightMode={nightMode}
+            onSelectTile={handleCanvasTileClick}
+            onPingTile={
+              isOnlineMatch && viewScreenState === 'playing' ? handlePingTile : undefined
+            }
+          />
+
+          {viewScreenState !== 'title' && (
+            <>
+              <LazyPlayerHUD
+                players={viewPlayers}
+                activePlayerIndex={viewActivePlayerIndex}
+                properties={viewProperties}
+                boardModifiers={viewBoardModifiers}
+                matchMode={viewMatchMode}
+                currencyStyle={currencyStyle}
+                debtPlayerId={activeDebtPlayerId}
+                botBubbles={botBubbles}
+                localPlayerId={isOnlineMatch ? online.yourPlayerId : null}
+                tauntActorPlayerId={
+                  isOnlineMatch
+                    ? online.isSpectator
+                      ? null
+                      : online.yourPlayerId
+                    : offlineTauntActorId
+                }
+                playerEmotes={isOnlineMatch ? onlinePlayerEmotes : offlinePlayerEmotes}
+                playerEmoteSeqs={
+                  isOnlineMatch ? onlinePlayerEmoteSeqs : offlinePlayerEmoteSeqs
+                }
+                speakingPlayerIds={isOnlineMatch ? speakingPlayerIds : undefined}
+                playerChatBubbles={isOnlineMatch ? playerChatBubbles : undefined}
+                onDismissBubble={dismissBotBubble}
+                onSelectTile={handleCanvasTileClick}
+                onSendBoardTaunt={
+                  viewScreenState === 'playing' &&
+                  ((isOnlineMatch && !online.isSpectator && online.yourPlayerId !== null) ||
+                    (!isOnlineMatch && offlineTauntActorId !== null))
+                    ? handleSendBoardTaunt
+                    : undefined
+                }
+                tauntCooldownUntil={
+                  isOnlineMatch ? online.tauntCooldownUntil : offlineTauntCooldownUntil
+                }
+                openTauntTargetPlayerId={effectiveOpenTauntTargetPlayerId}
+                onChangeOpenTauntTargetPlayerId={handleChangeOpenTauntTargetPlayerId}
+              />
+
+              {viewScreenState === 'playing' && (
+                <LazyAvatarTauntOverlay
+                  flights={avatarTauntFlights}
+                  onFlightImpact={handleAvatarTauntFlightImpact}
+                  onFlightComplete={handleAvatarTauntFlightComplete}
+                />
+              )}
+
+              <LazyActionDock
+                currentPlayer={currentPlayer}
+                turnPhase={viewTurnPhase}
+                logs={viewLogs}
+                ownedCount={ownedCount}
+                canAct={isActivelyControlledByMe}
+                isActionPending={isOnlineDecisionPendingAck}
+                isOnlineMatch={isOnlineMatch}
+                isOnlineSpectator={online.isSpectator}
+                isOnlineBotTakeover={Boolean(
+                  isOnlineMatch &&
+                    !online.isSpectator &&
+                    myOnlinePlayer?.onlineBotTakeover &&
+                    !myOnlinePlayer.bankrupt
+                )}
+                eligibleTakeoverBots={eligibleTakeoverBots}
+                takeoverRequestPending={Boolean(pendingTakeoverRequest)}
+                onRequestBotTakeover={online.requestBotTakeover}
+                tacticalDiceEnabled={viewTacticalDiceEnabled}
+                selectedDiceChoice={selectedDiceChoice}
+                lastDice={viewLastDice}
+                lastDiceSum={viewLastDiceSum}
+                openMenu={openActionMenu}
+                onChangeOpenMenu={handleChangeOpenActionMenu}
+                unreadChatCount={unreadChatCount}
+                chatOpen={chatDrawerOpen}
+                onToggleChat={handleToggleChatDrawer}
+                voiceBarNode={matchVoiceBarNode}
+                currencyStyle={currencyStyle}
+                graphicsQualityPref={graphicsQualityPref}
+                effectiveQualityTier={effectiveQualityTier}
+                gpuLabel={detectedGpu.label}
+                speedMultiplier={speedMultiplier}
+                cinematicCamera={cinematicCamera}
+                nightMode={nightMode}
+                soundMuted={soundMuted}
+                disable3dTaunts={disable3dTaunts}
+                onRollDice={handleDockRollDice}
+                onSelectDiceChoice={handleSelectDiceChoice}
+                onRerollDice={handleDockRerollDice}
+                onConfirmRollMove={handleDockConfirmRollMove}
+                onReclaimControl={online.reclaimControl}
+                onPayJailFine={handlePayJailFine}
+                onUseJailCard={handleUseJailCard}
+                onOpenAssetsModal={handleOpenAssetsModal}
+                onOpenRulebook={handleOpenRulebookModal}
+                onChangeCurrencyStyle={handleChangeCurrencyStyle}
+                onChangeGraphicsQuality={handleChangeGraphicsQuality}
+                onChangeSpeed={setSpeedMultiplier}
+                onToggleCinematic={handleToggleCinematic}
+                onToggleNightMode={handleToggleNightMode}
+                onResetCamera={handleResetCamera}
+                onToggleSound={handleToggleSound}
+                onToggleDisable3dTaunts={handleToggleDisable3dTaunts}
+                onOpenPause={handleOpenPause}
+                onTriggerEmote={handleTriggerEmote}
+              />
+              <BoardViewportReadySignal onReadyChange={setIsBoardViewportReady} />
+            </>
+          )}
+        </Suspense>
+      )}
 
       {/* 1a. Unified Top-Center HUD Stack (Online Pill + 20-Min Match Clock + Landing Cue + Online Error) */}
       {viewScreenState !== 'title' && (
@@ -4645,22 +4942,7 @@ export default function App() {
             )}
 
             {(viewScreenState === 'playing' || viewScreenState === 'paused') && (
-              <div
-                data-testid="bt-match-clock"
-                role="timer"
-                aria-label="Thời gian còn lại của ván đấu"
-                className={`px-3 py-1 rounded-full bt-casual-modal text-[11px] sm:text-xs font-mono-num font-black flex items-center gap-1.5 whitespace-nowrap ${
-                  viewMatchTimeLeft <= 60 ? 'text-rose-600 border-rose-300' : 'text-[#141c2b]'
-                }`}
-              >
-                <Clock
-                  className={`h-3.5 w-3.5 shrink-0 ${
-                    viewMatchTimeLeft <= 60 ? 'text-rose-600' : 'text-[#525e73]'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>{formatCountdownClock(viewMatchTimeLeft)}</span>
-              </div>
+              <MatchClockPill store={matchClockStoreRef.current!} />
             )}
           </div>
 
@@ -4695,7 +4977,7 @@ export default function App() {
         </div>
       )}
 
-        {/* 2. Start Screen Setup Modal */}
+      {/* 2. Start Screen Setup Modal */}
       {viewScreenState === 'title' && (
         <StartModal
           initialConfigs={setupConfigs}
@@ -4725,124 +5007,21 @@ export default function App() {
         />
       )}
 
-      {/* 3. Active Playing 4-Corner HUD & Business Tour Center/Right Controls */}
+      {/* 3. Active Playing Online Chat Drawer & Bot Takeover Request */}
       {viewScreenState !== 'title' && (
         <>
-          <PlayerHUD
-            players={viewPlayers}
-            activePlayerIndex={viewActivePlayerIndex}
-            properties={viewProperties}
-            boardModifiers={viewBoardModifiers}
-            matchMode={viewMatchMode}
-            currencyStyle={currencyStyle}
-            debtPlayerId={activeDebtPlayerId}
-            botBubbles={botBubbles}
-            localPlayerId={isOnlineMatch ? online.yourPlayerId : null}
-            tauntActorPlayerId={
-              isOnlineMatch
-                ? online.isSpectator
-                  ? null
-                  : online.yourPlayerId
-                : offlineTauntActorId
-            }
-            playerEmotes={isOnlineMatch ? onlinePlayerEmotes : offlinePlayerEmotes}
-            playerEmoteSeqs={
-              isOnlineMatch ? onlinePlayerEmoteSeqs : offlinePlayerEmoteSeqs
-            }
-            speakingPlayerIds={isOnlineMatch ? speakingPlayerIds : undefined}
-            playerChatBubbles={isOnlineMatch ? playerChatBubbles : undefined}
-            onDismissBubble={dismissBotBubble}
-            onSelectTile={handleCanvasTileClick}
-            onSendBoardTaunt={
-              viewScreenState === 'playing' &&
-              ((isOnlineMatch && !online.isSpectator && online.yourPlayerId !== null) ||
-                (!isOnlineMatch && offlineTauntActorId !== null))
-                ? handleSendBoardTaunt
-                : undefined
-            }
-            tauntCooldownUntil={
-              isOnlineMatch ? online.tauntCooldownUntil : offlineTauntCooldownUntil
-            }
-            openTauntTargetPlayerId={effectiveOpenTauntTargetPlayerId}
-            onChangeOpenTauntTargetPlayerId={handleChangeOpenTauntTargetPlayerId}
-          />
-
-          {viewScreenState === 'playing' && (
-            <AvatarTauntOverlay
-              flights={avatarTauntFlights}
-              onFlightImpact={handleAvatarTauntFlightImpact}
-              onFlightComplete={handleAvatarTauntFlightComplete}
-            />
-          )}
-
-          <ActionDock
-            currentPlayer={currentPlayer}
-            turnPhase={viewTurnPhase}
-            logs={viewLogs}
-            ownedCount={ownedCount}
-            canAct={isActivelyControlledByMe}
-            isActionPending={isOnlineDecisionPendingAck}
-            isOnlineMatch={isOnlineMatch}
-            isOnlineSpectator={online.isSpectator}
-            isOnlineBotTakeover={Boolean(
-              isOnlineMatch &&
-                !online.isSpectator &&
-                myOnlinePlayer?.onlineBotTakeover &&
-                !myOnlinePlayer.bankrupt
-            )}
-            eligibleTakeoverBots={eligibleTakeoverBots}
-            takeoverRequestPending={Boolean(pendingTakeoverRequest)}
-            onRequestBotTakeover={online.requestBotTakeover}
-            tacticalDiceEnabled={viewTacticalDiceEnabled}
-            selectedDiceChoice={selectedDiceChoice}
-            lastDice={viewLastDice}
-            lastDiceSum={viewLastDiceSum}
-            openMenu={openActionMenu}
-            onChangeOpenMenu={handleChangeOpenActionMenu}
-            unreadChatCount={unreadChatCount}
-            chatOpen={chatDrawerOpen}
-            onToggleChat={handleToggleChatDrawer}
-            voiceBarNode={matchVoiceBarNode}
-            currencyStyle={currencyStyle}
-            graphicsQualityPref={graphicsQualityPref}
-            effectiveQualityTier={effectiveQualityTier}
-            gpuLabel={detectedGpu.label}
-            speedMultiplier={speedMultiplier}
-            cinematicCamera={cinematicCamera}
-            nightMode={nightMode}
-            soundMuted={soundMuted}
-            disable3dTaunts={disable3dTaunts}
-            onRollDice={handleDockRollDice}
-            onSelectDiceChoice={handleSelectDiceChoice}
-            onRerollDice={handleDockRerollDice}
-            onConfirmRollMove={handleDockConfirmRollMove}
-            onReclaimControl={online.reclaimControl}
-            onPayJailFine={handlePayJailFine}
-            onUseJailCard={handleUseJailCard}
-            onOpenAssetsModal={handleOpenAssetsModal}
-            onOpenRulebook={handleOpenRulebookModal}
-            onChangeCurrencyStyle={handleChangeCurrencyStyle}
-            onChangeGraphicsQuality={handleChangeGraphicsQuality}
-            onChangeSpeed={setSpeedMultiplier}
-            onToggleCinematic={handleToggleCinematic}
-            onToggleNightMode={handleToggleNightMode}
-            onResetCamera={handleResetCamera}
-            onToggleSound={handleToggleSound}
-            onToggleDisable3dTaunts={handleToggleDisable3dTaunts}
-            onOpenPause={handleOpenPause}
-            onTriggerEmote={handleTriggerEmote}
-          />
-
           {isOnlineMatch && viewScreenState === 'playing' && (
-            <OnlineChatDrawer
-              variant="drawer"
-              open={chatDrawerOpen}
-              onClose={() => setChatDrawerOpen(false)}
-              messages={online.chatMessages}
-              myParticipantId={online.yourParticipantId}
-              canUseTeamChannel={canUseTeamChannel}
-              onSendMessage={handleSendChatMessage}
-            />
+            <Suspense fallback={null}>
+              <LazyOnlineChatDrawer
+                variant="drawer"
+                open={chatDrawerOpen}
+                onClose={() => setChatDrawerOpen(false)}
+                messages={online.chatMessages}
+                myParticipantId={online.yourParticipantId}
+                canUseTeamChannel={canUseTeamChannel}
+                onSendMessage={handleSendChatMessage}
+              />
+            </Suspense>
           )}
 
           {isOnlineMatch && isOnlineHost && viewScreenState === 'playing' && pendingTakeoverRequest && (
@@ -4905,19 +5084,21 @@ export default function App() {
 
       {/* 4. Raycasted 3D Tile Detail Card */}
       {canShowTileInspector && selectedTileIndex !== null && (
-        <TileInspectorCard
-          tileIndex={selectedTileIndex}
-          players={viewPlayers}
-          properties={viewProperties}
-          boardModifiers={viewBoardModifiers}
-          matchMode={viewMatchMode}
-          canPingTile={isOnlineMatch && viewScreenState === 'playing'}
-          pingCooldownUntil={online.pingCooldownUntil}
-          onPingTile={
-            isOnlineMatch && viewScreenState === 'playing' ? handlePingTile : undefined
-          }
-          onClose={() => setSelectedTileIndex(null)}
-        />
+        <Suspense fallback={null}>
+          <LazyTileInspectorCard
+            tileIndex={selectedTileIndex}
+            players={viewPlayers}
+            properties={viewProperties}
+            boardModifiers={viewBoardModifiers}
+            matchMode={viewMatchMode}
+            canPingTile={isOnlineMatch && viewScreenState === 'playing'}
+            pingCooldownUntil={online.pingCooldownUntil}
+            onPingTile={
+              isOnlineMatch && viewScreenState === 'playing' ? handlePingTile : undefined
+            }
+            onClose={() => setSelectedTileIndex(null)}
+          />
+        </Suspense>
       )}
 
       {/* 5. Contextual Buy Unowned Property Prompt (Human Turn) */}
@@ -4925,19 +5106,21 @@ export default function App() {
         !isOnlineDecisionPendingAck &&
         viewTurnPhase === 'BUY_DECISION' &&
         isActivelyControlledByMe && (
-          <BuyDecisionModal
-            tileIndex={currentPlayer.position}
-            player={currentPlayer}
-            players={viewPlayers}
-            properties={viewProperties}
-            boardModifiers={viewBoardModifiers}
-            matchMode={viewMatchMode}
-            trapFocus={
-              viewScreenState === 'playing' && !showRulebookModal && !showAssetsModal
-            }
-            onBuy={handleBuyProperty}
-            onSkip={handleSkipBuy}
-          />
+          <Suspense fallback={null}>
+            <LazyBuyDecisionModal
+              tileIndex={currentPlayer.position}
+              player={currentPlayer}
+              players={viewPlayers}
+              properties={viewProperties}
+              boardModifiers={viewBoardModifiers}
+              matchMode={viewMatchMode}
+              trapFocus={
+                viewScreenState === 'playing' && !showRulebookModal && !showAssetsModal
+              }
+              onBuy={handleBuyProperty}
+              onSkip={handleSkipBuy}
+            />
+          </Suspense>
         )}
 
       {/* 5b. Business Tour On-Tile Upgrade Prompt */}
@@ -4945,19 +5128,21 @@ export default function App() {
         !isOnlineDecisionPendingAck &&
         viewTurnPhase === 'UPGRADE_DECISION' &&
         isActivelyControlledByMe && (
-          <UpgradeDecisionModal
-            tileIndex={currentPlayer.position}
-            player={currentPlayer}
-            players={viewPlayers}
-            properties={viewProperties}
-            boardModifiers={viewBoardModifiers}
-            matchMode={viewMatchMode}
-            trapFocus={
-              viewScreenState === 'playing' && !showRulebookModal && !showAssetsModal
-            }
-            onUpgradeToLevel={handleOnTileUpgrade}
-            onSkip={handleSkipOnTileUpgrade}
-          />
+          <Suspense fallback={null}>
+            <LazyUpgradeDecisionModal
+              tileIndex={currentPlayer.position}
+              player={currentPlayer}
+              players={viewPlayers}
+              properties={viewProperties}
+              boardModifiers={viewBoardModifiers}
+              matchMode={viewMatchMode}
+              trapFocus={
+                viewScreenState === 'playing' && !showRulebookModal && !showAssetsModal
+              }
+              onUpgradeToLevel={handleOnTileUpgrade}
+              onSkip={handleSkipOnTileUpgrade}
+            />
+          </Suspense>
         )}
 
       {/* 5c. Business Tour 2x Opponent City Buyout Prompt (Human Turn) */}
@@ -4966,21 +5151,23 @@ export default function App() {
         viewTurnPhase === 'BUYOUT_DECISION' &&
         isActivelyControlledByMe &&
         buyoutOwner && (
-          <BuyoutDecisionModal
-            tileIndex={currentPlayer.position}
-            buyer={currentPlayer}
-            owner={buyoutOwner}
-            players={viewPlayers}
-            properties={viewProperties}
-            boardModifiers={viewBoardModifiers}
-            matchMode={viewMatchMode}
-            rentPaid={viewLastRentPaid}
-            trapFocus={
-              viewScreenState === 'playing' && !showRulebookModal && !showAssetsModal
-            }
-            onConfirmBuyout={handleConfirmBuyout}
-            onSkipBuyout={handleSkipBuyout}
-          />
+          <Suspense fallback={null}>
+            <LazyBuyoutDecisionModal
+              tileIndex={currentPlayer.position}
+              buyer={currentPlayer}
+              owner={buyoutOwner}
+              players={viewPlayers}
+              properties={viewProperties}
+              boardModifiers={viewBoardModifiers}
+              matchMode={viewMatchMode}
+              rentPaid={viewLastRentPaid}
+              trapFocus={
+                viewScreenState === 'playing' && !showRulebookModal && !showAssetsModal
+              }
+              onConfirmBuyout={handleConfirmBuyout}
+              onSkipBuyout={handleSkipBuyout}
+            />
+          </Suspense>
         )}
 
       {/* 5d. Business Tour World Championships Host Selector (Tile 16 or Chance Card) */}
@@ -4988,16 +5175,18 @@ export default function App() {
         !isOnlineDecisionPendingAck &&
         viewTurnPhase === 'CHAMPIONSHIP_SELECTION' &&
         isActivelyControlledByMe && (
-          <ChampionshipDecisionModal
-            player={currentPlayer}
-            players={viewPlayers}
-            properties={viewProperties}
-            boardModifiers={viewBoardModifiers}
-            matchMode={viewMatchMode}
-            isFree={viewIsFreeChampionship}
-            onSelectCity={(idx) => handleConfirmChampionship(idx)}
-            onSkip={handleSkipChampionship}
-          />
+          <Suspense fallback={null}>
+            <LazyChampionshipDecisionModal
+              player={currentPlayer}
+              players={viewPlayers}
+              properties={viewProperties}
+              boardModifiers={viewBoardModifiers}
+              matchMode={viewMatchMode}
+              isFree={viewIsFreeChampionship}
+              onSelectCity={(idx) => handleConfirmChampionship(idx)}
+              onSkip={handleSkipChampionship}
+            />
+          </Suspense>
         )}
 
       {/* 5e. Business Tour World Tour Flight Selector (Next-Turn Flight from Tile 24) */}
@@ -5005,15 +5194,17 @@ export default function App() {
         !isOnlineDecisionPendingAck &&
         viewTurnPhase === 'WORLD_TOUR' &&
         isActivelyControlledByMe && (
-          <WorldTourPrompt
-            player={currentPlayer}
-            players={viewPlayers}
-            properties={viewProperties}
-            boardModifiers={viewBoardModifiers}
-            matchMode={viewMatchMode}
-            onSelectTargetTile={(idx) => void handleSelectWorldTourTarget(idx)}
-            onSkipWorldTour={handleSkipWorldTour}
-          />
+          <Suspense fallback={null}>
+            <LazyWorldTourPrompt
+              player={currentPlayer}
+              players={viewPlayers}
+              properties={viewProperties}
+              boardModifiers={viewBoardModifiers}
+              matchMode={viewMatchMode}
+              onSelectTargetTile={(idx) => void handleSelectWorldTourTarget(idx)}
+              onSkipWorldTour={handleSkipWorldTour}
+            />
+          </Suspense>
         )}
 
       {/* 5f. Business Tour Tactical Chance Card Target Selector */}
@@ -5022,16 +5213,18 @@ export default function App() {
         viewTurnPhase === 'CARD_TARGET_SELECTION' &&
         viewPendingTacticalCard &&
         isActivelyControlledByMe && (
-          <TacticalCardTargetModal
-            kind={viewPendingTacticalCard}
-            player={currentPlayer}
-            players={viewPlayers}
-            properties={viewProperties}
-            boardModifiers={viewBoardModifiers}
-            matchMode={viewMatchMode}
-            onSelectTarget={handleApplyTacticalCard}
-            onSkip={handleSkipTacticalCard}
-          />
+          <Suspense fallback={null}>
+            <LazyTacticalCardTargetModal
+              kind={viewPendingTacticalCard}
+              player={currentPlayer}
+              players={viewPlayers}
+              properties={viewProperties}
+              boardModifiers={viewBoardModifiers}
+              matchMode={viewMatchMode}
+              onSelectTarget={handleApplyTacticalCard}
+              onSkip={handleSkipTacticalCard}
+            />
+          </Suspense>
         )}
 
       {/* 6. Chance Drawn Card Modal */}
@@ -5039,126 +5232,138 @@ export default function App() {
         !(isOnlineDecisionPendingAck && isActivelyControlledByMe) &&
         viewTurnPhase === 'CARD_REVEAL' &&
         viewDrawnCard && (
-        <LuckCardModal
-          card={viewDrawnCard}
-          isBot={!isActivelyControlledByMe}
-          trapFocus={
-            viewScreenState === 'playing' && !showRulebookModal && !showAssetsModal
-          }
-          onConfirm={() => void handleConfirmCard()}
-        />
-      )}
+          <Suspense fallback={null}>
+            <LazyLuckCardModal
+              card={viewDrawnCard}
+              isBot={!isActivelyControlledByMe}
+              trapFocus={
+                viewScreenState === 'playing' && !showRulebookModal && !showAssetsModal
+              }
+              onConfirm={() => void handleConfirmCard()}
+            />
+          </Suspense>
+        )}
 
       {/* 7. Property Portfolio & 100%-Refund Debt Liquidation Modal */}
       {canShowActiveModals &&
         isActivelyControlledByMe &&
         !(isOnlineDecisionPendingAck && viewTurnPhase === 'DEBT_RESOLUTION') &&
         (showAssetsModal || viewTurnPhase === 'DEBT_RESOLUTION') && (
-          <AssetManagementModal
-            player={debtPlayer}
-            players={viewPlayers}
-            properties={viewProperties}
-            boardModifiers={viewBoardModifiers}
-            matchMode={viewMatchMode}
-            pendingDebt={viewPendingDebt}
-            trapFocus={viewScreenState === 'playing' && !showRulebookModal}
-            onExecuteDebtSaleAndPay={(tiles) => handleExecuteDebtSaleAndPay(tiles)}
-            onDeclareBankruptcy={handleDeclareBankruptcy}
-            onClose={() => {
-              if (!viewPendingDebt) setShowAssetsModal(false);
-            }}
-          />
+          <Suspense fallback={null}>
+            <LazyAssetManagementModal
+              player={debtPlayer}
+              players={viewPlayers}
+              properties={viewProperties}
+              boardModifiers={viewBoardModifiers}
+              matchMode={viewMatchMode}
+              pendingDebt={viewPendingDebt}
+              trapFocus={viewScreenState === 'playing' && !showRulebookModal}
+              onExecuteDebtSaleAndPay={(tiles) => handleExecuteDebtSaleAndPay(tiles)}
+              onDeclareBankruptcy={handleDeclareBankruptcy}
+              onClose={() => {
+                if (!viewPendingDebt) setShowAssetsModal(false);
+              }}
+            />
+          </Suspense>
         )}
 
       {/* 8. Pause Modal */}
       {viewScreenState === 'paused' && (
-        <PauseModal
-          onlineRoomCode={isOnlineMatch ? online.roomSnapshot?.roomCode : null}
-          isOnlineMatch={isOnlineMatch}
-          copiedInviteToast={copiedInviteToast}
-          trapFocus={!showRulebookModal}
-          onCopyInviteLink={isOnlineMatch ? handleCopyOnlineInvite : undefined}
-          onResume={() => {
-            if (isOnlineMatch) {
-              setOnlinePauseOpen(false);
-            } else {
-              commitScreenState('playing');
-            }
-          }}
-          onOpenRulebook={handleOpenRulebookModal}
-          onResetCamera={() => {
-            canvasRef.current?.resetCamera();
-            if (isOnlineMatch) {
-              setOnlinePauseOpen(false);
-            } else {
-              commitScreenState('playing');
-            }
-          }}
-          onRestartToTitle={() => {
-            if (isOnlineMatch) {
-              setOnlinePauseOpen(false);
-              canvasRef.current?.cancelPendingAnimations();
-              online.leaveRoom();
-              return;
-            }
-            resetMatchStateToTitle();
-          }}
-        />
+        <Suspense fallback={null}>
+          <LazyPauseModal
+            onlineRoomCode={isOnlineMatch ? online.roomSnapshot?.roomCode : null}
+            isOnlineMatch={isOnlineMatch}
+            copiedInviteToast={copiedInviteToast}
+            trapFocus={!showRulebookModal}
+            onCopyInviteLink={isOnlineMatch ? handleCopyOnlineInvite : undefined}
+            onResume={() => {
+              if (isOnlineMatch) {
+                setOnlinePauseOpen(false);
+              } else {
+                commitScreenState('playing');
+              }
+            }}
+            onOpenRulebook={handleOpenRulebookModal}
+            onResetCamera={() => {
+              canvasRef.current?.resetCamera();
+              if (isOnlineMatch) {
+                setOnlinePauseOpen(false);
+              } else {
+                commitScreenState('playing');
+              }
+            }}
+            onRestartToTitle={() => {
+              if (isOnlineMatch) {
+                setOnlinePauseOpen(false);
+                canvasRef.current?.cancelPendingAnimations();
+                online.leaveRoom();
+                return;
+              }
+              resetMatchStateToTitle();
+            }}
+          />
+        </Suspense>
       )}
 
       {/* 9. Victory Celebration Modal with Confetti */}
       {viewScreenState === 'gameover' && computedWinner && (
-        <VictoryModal
-          winner={computedWinner.winner}
-          victoryLabel={computedWinner.label}
-          victoryCondition={computedWinner.condition}
-          matchMode={viewMatchMode}
-          winningTeamId={computedWinner.winningTeamId}
-          effectiveNetWorthByPlayerId={computedWinner.effectiveNetWorthByPlayerId}
-          effectiveCashByPlayerId={computedWinner.effectiveCashByPlayerId}
-          players={viewPlayers}
-          properties={viewProperties}
-          turnCount={viewTurnCount}
-          roomCode={isOnlineMatch ? online.roomSnapshot?.roomCode : undefined}
-          postMatchAwards={isOnlineMatch ? onlineMatch?.postMatchAwards : undefined}
-          seriesStandings={isOnlineMatch ? online.roomSnapshot?.seriesStandings : undefined}
-          myCoinReward={isOnlineMatch ? myMatchCoinReward : null}
-          isLoggedIn={Boolean(accountSession.account)}
-          isOnlineMatch={isOnlineMatch}
-          isOnlineHost={isOnlineHost}
-          graphicsQualityTier={effectiveQualityTier}
-          trapFocus={!showRulebookModal && accountShopModalTab === null}
-          onlineChatNode={isOnlineMatch ? embeddedOnlineChatNode : undefined}
-          onOpenAccountShop={(tab) => setAccountShopModalTab(tab ?? 'shop')}
-          onReturnToOnlineLobby={() => {
-            canvasRef.current?.cancelPendingAnimations();
-            online.returnToLobby();
-          }}
-          onPlayAgain={() => {
-            if (isOnlineMatch) {
+        <Suspense fallback={null}>
+          <LazyVictoryModal
+            winner={computedWinner.winner}
+            victoryLabel={computedWinner.label}
+            victoryCondition={computedWinner.condition}
+            matchMode={viewMatchMode}
+            winningTeamId={computedWinner.winningTeamId}
+            effectiveNetWorthByPlayerId={computedWinner.effectiveNetWorthByPlayerId}
+            effectiveCashByPlayerId={computedWinner.effectiveCashByPlayerId}
+            players={viewPlayers}
+            properties={viewProperties}
+            turnCount={viewTurnCount}
+            roomCode={isOnlineMatch ? online.roomSnapshot?.roomCode : undefined}
+            postMatchAwards={isOnlineMatch ? onlineMatch?.postMatchAwards : undefined}
+            seriesStandings={isOnlineMatch ? online.roomSnapshot?.seriesStandings : undefined}
+            myCoinReward={isOnlineMatch ? myMatchCoinReward : null}
+            isLoggedIn={Boolean(accountSession.account)}
+            isOnlineMatch={isOnlineMatch}
+            isOnlineHost={isOnlineHost}
+            graphicsQualityTier={effectiveQualityTier}
+            trapFocus={!showRulebookModal && accountShopModalTab === null}
+            onlineChatNode={isOnlineMatch ? embeddedOnlineChatNode : undefined}
+            onOpenAccountShop={(tab) => setAccountShopModalTab(tab ?? 'shop')}
+            onReturnToOnlineLobby={() => {
               canvasRef.current?.cancelPendingAnimations();
-              online.leaveRoom();
-              return;
-            }
-            resetMatchStateToTitle();
-          }}
-        />
+              online.returnToLobby();
+            }}
+            onPlayAgain={() => {
+              if (isOnlineMatch) {
+                canvasRef.current?.cancelPendingAnimations();
+                online.leaveRoom();
+                return;
+              }
+              resetMatchStateToTitle();
+            }}
+          />
+        </Suspense>
       )}
 
       {/* 10. Pure Business Tour Rulebook Modal */}
       {showRulebookModal && (
-        <RulebookModal onClose={() => setShowRulebookModal(false)} />
+        <Suspense fallback={null}>
+          <LazyRulebookModal onClose={() => setShowRulebookModal(false)} />
+        </Suspense>
       )}
 
       {/* 11. Online Account, Coin Balance & Cosmetic Shop/Locker Modal */}
       {accountShopModalTab !== null && (
-        <AccountShopModal
-          accountSession={accountSession}
-          initialTab={accountShopModalTab}
-          isMatchLocked={isOnlineMatch && online.roomSnapshot?.status === 'playing'}
-          graphicsQualityTier={effectiveQualityTier}
-          onClose={() => setAccountShopModalTab(null)}
-        />
+        <Suspense fallback={null}>
+          <LazyAccountShopModal
+            accountSession={accountSession}
+            initialTab={accountShopModalTab}
+            isMatchLocked={isOnlineMatch && online.roomSnapshot?.status === 'playing'}
+            graphicsQualityTier={effectiveQualityTier}
+            onClose={() => setAccountShopModalTab(null)}
+          />
+        </Suspense>
       )}
     </main>
   );

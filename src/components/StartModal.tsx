@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -10,8 +10,12 @@ import {
   ShoppingBag,
   Sparkles,
 } from 'lucide-react';
-import { CHARACTER_PERSONAS } from '../game/avatarLogic';
-import type { PublicAccountProfile } from '../game/cosmetics';
+import { CHARACTER_PERSONAS, type AvatarArchetypeId } from '../game/avatarLogic';
+import {
+  getAvatarBackdropMeta,
+  type AvatarBackdropId,
+  type PublicAccountProfile,
+} from '../game/cosmetics';
 import {
   formatBusinessTourCompact,
   formatBusinessTourSpaced,
@@ -26,13 +30,42 @@ import {
   PlayerSetupConfig,
   TeamId,
 } from '../game/types';
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 import type { useOnlineMultiplayer } from '../utils/onlineClient';
 import { CurrencyStylePicker } from './CurrencyStyleBadge';
 import { ToggleSwitch } from './GameUiPrimitives';
 import { GraphicsQualityPicker } from './GraphicsQualityPicker';
-import { OnlineLobbyPanel } from './OnlineLobbyPanel';
-import { PlayerAvatar3D } from './PlayerAvatar3D';
-import { useDialogFocusTrap } from './TileModalAndDialogs';
+
+const LazyOnlineLobbyPanel = React.lazy(() =>
+  import('./OnlineLobbyPanel').then((m) => ({ default: m.OnlineLobbyPanel }))
+);
+const LazyPlayerAvatar3D = React.lazy(() =>
+  import('./PlayerAvatar3D').then((m) => ({ default: m.PlayerAvatar3D }))
+);
+
+const AvatarLoadingFallback: React.FC<{
+  archetype: AvatarArchetypeId;
+  backdropId?: AvatarBackdropId;
+  size: 'sm' | 'xl';
+  className?: string;
+}> = ({ archetype, backdropId = 'classic', size, className = '' }) => {
+  const persona = CHARACTER_PERSONAS[archetype] || CHARACTER_PERSONAS.car;
+  const backdropGradient = getAvatarBackdropMeta(backdropId).gradient ?? persona.backdropGradient;
+  const sizeClass =
+    size === 'xl'
+      ? 'h-28 w-28 sm:h-32 sm:w-32 rounded-3xl border-4'
+      : 'h-9 w-9 rounded-xl border-2';
+
+  return (
+    <div
+      aria-hidden="true"
+      className={`relative ${sizeClass} border-[#ede5d5] shrink-0 shadow-md ${className}`}
+      style={{
+        background: `radial-gradient(circle at 50% 24%, rgba(255,255,255,0.28) 0%, transparent 58%), linear-gradient(180deg, ${backdropGradient[0]} 0%, ${backdropGradient[1]} 100%)`,
+      }}
+    />
+  );
+};
 
 interface StartModalProps {
   initialConfigs: PlayerSetupConfig[];
@@ -410,14 +443,22 @@ export const StartModal: React.FC<StartModalProps> = ({
           }`}
         >
           {lobbyMode === 'online' && online ? (
-            <OnlineLobbyPanel
-              online={online}
-              account={account}
-              onOpenAccountShop={onOpenAccountShop}
-              voiceBarNode={voiceBarNode}
-              onlineChatNode={onlineChatNode}
-              speakingParticipantIds={speakingParticipantIds}
-            />
+            <Suspense
+              fallback={
+                <div className="p-6 text-center text-xs font-bold text-[#525e73]">
+                  Đang tải sảnh Online...
+                </div>
+              }
+            >
+              <LazyOnlineLobbyPanel
+                online={online}
+                account={account}
+                onOpenAccountShop={onOpenAccountShop}
+                voiceBarNode={voiceBarNode}
+                onlineChatNode={onlineChatNode}
+                speakingParticipantIds={speakingParticipantIds}
+              />
+            </Suspense>
           ) : (
             <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">
               <div className="flex-1 min-h-0 overflow-y-auto slim-scroll p-2.5 sm:px-4 sm:py-2.5">
@@ -591,16 +632,27 @@ export const StartModal: React.FC<StartModalProps> = ({
                     </div>
 
                     <div className="my-1.5 animate-float-gentle">
-                      <PlayerAvatar3D
-                        archetype={leadPlayer.tokenType}
-                        mood="celebrating"
-                        phaseSeed={0}
-                        isActive
-                        cosmetics={account?.loadout}
-                        size="xl"
-                        className="!border-[3px] !border-white shadow-lg ring-1 ring-[#d5cec0]"
-                        ariaLabel={`Chân dung 3D ${leadPersona.personaName}`}
-                      />
+                      <Suspense
+                        fallback={
+                          <AvatarLoadingFallback
+                            archetype={leadPlayer.tokenType}
+                            backdropId={account?.loadout?.avatarBackdrop}
+                            size="xl"
+                            className="!border-[3px] !border-white shadow-lg ring-1 ring-[#d5cec0]"
+                          />
+                        }
+                      >
+                        <LazyPlayerAvatar3D
+                          archetype={leadPlayer.tokenType}
+                          mood="celebrating"
+                          phaseSeed={0}
+                          isActive
+                          cosmetics={account?.loadout}
+                          size="xl"
+                          className="!border-[3px] !border-white shadow-lg ring-1 ring-[#d5cec0]"
+                          ariaLabel={`Chân dung 3D ${leadPersona.personaName}`}
+                        />
+                      </Suspense>
                     </div>
 
                     <div>
@@ -670,17 +722,32 @@ export const StartModal: React.FC<StartModalProps> = ({
                                 style={{ backgroundColor: player.color }}
                               />
 
-                              <PlayerAvatar3D
-                                archetype={player.tokenType}
-                                mood={idx === 0 ? 'active' : 'idle'}
-                                phaseSeed={idx}
-                                isBot={player.isBot}
-                                showBotStamp
-                                cosmetics={idx === 0 && !player.isBot ? account?.loadout : undefined}
-                                size="sm"
-                                className="!rounded-lg !border !border-[#e6e0d3]"
-                                ariaLabel={slotPersona.personaName}
-                              />
+                              <Suspense
+                                fallback={
+                                  <AvatarLoadingFallback
+                                    archetype={player.tokenType}
+                                    backdropId={
+                                      idx === 0 && !player.isBot
+                                        ? account?.loadout?.avatarBackdrop
+                                        : undefined
+                                    }
+                                    size="sm"
+                                    className="!rounded-lg !border !border-[#e6e0d3]"
+                                  />
+                                }
+                              >
+                                <LazyPlayerAvatar3D
+                                  archetype={player.tokenType}
+                                  mood={idx === 0 ? 'active' : 'idle'}
+                                  phaseSeed={idx}
+                                  isBot={player.isBot}
+                                  showBotStamp
+                                  cosmetics={idx === 0 && !player.isBot ? account?.loadout : undefined}
+                                  size="sm"
+                                  className="!rounded-lg !border !border-[#e6e0d3]"
+                                  ariaLabel={slotPersona.personaName}
+                                />
+                              </Suspense>
 
                               <div className="bt-player-name-cell flex-1 min-w-0 flex items-center">
                                 <label htmlFor={`player-name-${idx}`} className="sr-only">
