@@ -1244,12 +1244,32 @@ test.describe('Responsive Layouts, Accessibility, WebGL & Audio Fault Safety', (
   test('Phase 2 WebGL Resilience: recovers cleanly from WEBGL_lose_context -> restoreContext on quality=high', async ({
     page,
   }) => {
+    interface RenderDebugState {
+      hasComposer: boolean;
+      skyLinearOutput: number;
+      usePostProcessing: boolean;
+      isSoftwareGl: boolean;
+    }
+    const readRenderDebugState = () =>
+      page.evaluate(() => {
+        const win = window as unknown as {
+          __btGetRenderDebugState?: () => RenderDebugState;
+        };
+        return win.__btGetRenderDebugState ? win.__btGetRenderDebugState() : null;
+      });
+
     const errors = attachZeroErrorGuard(page);
     await page.goto('/?autostart=1&players=2&hotseat=1&quality=high&dice=1-2');
     await expect(page.locator('body')).toHaveAttribute('data-state', 'playing');
 
     const canvas = page.locator('canvas').first();
     await expect(canvas).toBeVisible();
+
+    const beforeState = await readRenderDebugState();
+    expect(beforeState).not.toBeNull();
+    expect(beforeState!.usePostProcessing).toBe(true);
+    expect(beforeState!.hasComposer).toBe(!beforeState!.isSoftwareGl);
+    expect(beforeState!.skyLinearOutput).toBe(beforeState!.hasComposer ? 1 : 0);
 
     const lostAndRestored = await page.evaluate(async () => {
       const el = document.querySelector('canvas');
@@ -1263,12 +1283,21 @@ test.describe('Responsive Layouts, Accessibility, WebGL & Audio Fault Safety', (
       await new Promise((r) => setTimeout(r, 150));
       ext.restoreContext();
       await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       return { supported: true, contextLost: gl?.isContextLost() ?? false };
     });
 
     if (lostAndRestored.supported) {
       expect(lostAndRestored.contextLost).toBe(false);
     }
+
+    const afterState = await readRenderDebugState();
+    expect(afterState).not.toBeNull();
+    expect(afterState!.usePostProcessing).toBe(true);
+    expect(afterState!.hasComposer).toBe(
+      afterState!.usePostProcessing && !afterState!.isSoftwareGl
+    );
+    expect(afterState!.skyLinearOutput).toBe(afterState!.hasComposer ? 1 : 0);
 
     // Verify board still accepts gameplay input after WebGL restore
     await page.getByTestId('bt-roll-dice-btn').click();

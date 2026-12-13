@@ -68,6 +68,7 @@ async function probeBug01AfkSingleTurn() {
     });
     const code = room().roomCode;
     mgr.handleClientMessage('b', { type: 'JOIN_ROOM', roomCode: code, playerName: 'B' });
+    mgr.handleClientMessage('b', { type: 'SET_READY', ready: true });
     mgr.handleClientMessage('a', { type: 'START_MATCH' });
     const m = room().match;
     // Exhaust Turn 1 AWAIT_ROLL + BUY_DECISION for A
@@ -120,6 +121,7 @@ async function probeBug02Teams2v2SeatOrder() {
     mgr.handleClientMessage('b', { type: 'JOIN_ROOM', roomCode: code, playerName: 'B' }); // seat 1
     mgr.handleClientMessage('c', { type: 'JOIN_ROOM', roomCode: code, playerName: 'C' }); // seat 2
     mgr.handleClientMessage('b', { type: 'LEAVE_ROOM' }); // seat 1 freed -> humans at seats 0 & 2
+    mgr.handleClientMessage('c', { type: 'SET_READY', ready: true });
     mgr.handleClientMessage('a', { type: 'START_MATCH' });
     const m = room().match;
     return {
@@ -150,6 +152,7 @@ async function probeBug04And06ValidationAndStaleActions() {
     });
     const code = room().roomCode;
     mgr.handleClientMessage('b', { type: 'JOIN_ROOM', roomCode: code, playerName: 'B' });
+    mgr.handleClientMessage('b', { type: 'SET_READY', ready: true });
     mgr.handleClientMessage('a', { type: 'START_MATCH' });
     const m = room().match;
 

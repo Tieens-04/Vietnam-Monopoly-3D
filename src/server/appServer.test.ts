@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAppServer, resolveRtcIceServers } from './appServer';
+import {
+  assertMongoRequirement,
+  canFallbackToLocalAccountStore,
+  createAppServer,
+  resolveRtcIceServers,
+} from './appServer';
 
 async function startHttpTestServer(options: {
   botQuipRateLimitMax?: number;
   botQuipRateLimitWindowMs?: number;
+  authRateLimitMax?: number;
+  authRateLimitWindowMs?: number;
+  accountApiRateLimitMax?: number;
+  accountApiRateLimitWindowMs?: number;
 } = {}) {
   const created = await createAppServer({
     enableVite: false,
@@ -529,4 +538,145 @@ test('Accounts & Shop REST API: register, cookie/bearer auth, catalog, purchase,
   } finally {
     await srv.close();
   }
+});
+
+test('A01-05: /api/auth/logout checks tokenVersion (blocks revoked replay writes) + auth rate limit, and account/shop routes enforce accountApiRateLimit', async () => {
+  const srv1 = await startHttpTestServer({
+    authRateLimitMax: 4,
+    authRateLimitWindowMs: 60_000,
+  });
+  try {
+    const regRes = await fetch(`${srv1.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'logout_replay_tester', password: 'password123' }),
+    });
+    assert.equal(regRes.status, 201);
+    const { authToken, account } = (await regRes.json()) as {
+      authToken: string;
+      account: { accountId: string };
+    };
+    assert.equal(await srv1.accountStore.getTokenVersion(account.accountId), 0);
+
+    const logout1 = await fetch(`${srv1.baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    assert.equal(logout1.status, 200);
+    assert.equal(await srv1.accountStore.getTokenVersion(account.accountId), 1);
+
+    // Replaying already-revoked token must remain idempotent and NOT bump tokenVersion again
+    const logoutReplay = await fetch(`${srv1.baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    assert.equal(logoutReplay.status, 200);
+    assert.equal(await srv1.accountStore.getTokenVersion(account.accountId), 1);
+
+    const logout3 = await fetch(`${srv1.baseUrl}/api/auth/logout`, {
+      method: 'POST',
+    });
+    assert.equal(logout3.status, 200);
+
+    // 5th auth call within window (register=1, logout1=2, logoutReplay=3, logout3=4 -> 5th hits 429)
+    const logout4 = await fetch(`${srv1.baseUrl}/api/auth/logout`, {
+      method: 'POST',
+    });
+    assert.equal(logout4.status, 429);
+    const limitBody = (await logout4.json()) as { error?: string };
+    assert.ok(limitBody.error);
+  } finally {
+    await srv1.close();
+  }
+
+  const srv2 = await startHttpTestServer({
+    accountApiRateLimitMax: 4,
+    accountApiRateLimitWindowMs: 60_000,
+  });
+  try {
+    const regRes = await fetch(`${srv2.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'account_burst_tester', password: 'password123' }),
+    });
+    assert.equal(regRes.status, 201);
+    const { authToken } = (await regRes.json()) as { authToken: string };
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    };
+
+    const r1 = await fetch(`${srv2.baseUrl}/api/auth/me`, { headers: authHeaders });
+    assert.equal(r1.status, 200);
+    const r2 = await fetch(`${srv2.baseUrl}/api/account/profile`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ displayName: 'Tỷ Phú Burst' }),
+    });
+    assert.equal(r2.status, 200);
+    const r3 = await fetch(`${srv2.baseUrl}/api/account/loadout`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({ loadout: { titleId: 'rookie_tycoon' } }),
+    });
+    assert.equal(r3.status, 200);
+    const r4 = await fetch(`${srv2.baseUrl}/api/auth/me`, { headers: authHeaders });
+    assert.equal(r4.status, 200);
+
+    const limitedMe = await fetch(`${srv2.baseUrl}/api/auth/me`, { headers: authHeaders });
+    assert.equal(limitedMe.status, 429);
+    assert.ok(((await limitedMe.json()) as { error?: string }).error);
+
+    const limitedProfile = await fetch(`${srv2.baseUrl}/api/account/profile`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ displayName: 'Blocked' }),
+    });
+    assert.equal(limitedProfile.status, 429);
+    assert.ok(((await limitedProfile.json()) as { error?: string }).error);
+
+    const limitedPurchase = await fetch(`${srv2.baseUrl}/api/shop/purchase`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ itemId: 'diceSkin:neon_crystal' }),
+    });
+    assert.equal(limitedPurchase.status, 429);
+    assert.ok(((await limitedPurchase.json()) as { error?: string }).error);
+
+    const limitedLoadout = await fetch(`${srv2.baseUrl}/api/account/loadout`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({ loadout: { titleId: 'rookie_tycoon' } }),
+    });
+    assert.equal(limitedLoadout.status, 429);
+    assert.ok(((await limitedLoadout.json()) as { error?: string }).error);
+  } finally {
+    await srv2.close();
+  }
+});
+
+test('REG-W1-02: REQUIRE_MONGODB=true enforces fail-fast startup and overrides ALLOW_MONGO_LOCAL_FALLBACK', () => {
+  assert.throws(
+    () => assertMongoRequirement('local', { REQUIRE_MONGODB: 'true' }),
+    /REQUIRE_MONGODB=true/
+  );
+  assert.doesNotThrow(() =>
+    assertMongoRequirement('mongodb', { REQUIRE_MONGODB: 'true' })
+  );
+  assert.doesNotThrow(() => assertMongoRequirement('local', {}));
+
+  assert.equal(
+    canFallbackToLocalAccountStore({
+      REQUIRE_MONGODB: 'true',
+      ALLOW_MONGO_LOCAL_FALLBACK: 'true',
+    }),
+    false
+  );
+  assert.equal(
+    canFallbackToLocalAccountStore({
+      ALLOW_MONGO_LOCAL_FALLBACK: 'true',
+    }),
+    true
+  );
+  assert.equal(canFallbackToLocalAccountStore({}), false);
 });
