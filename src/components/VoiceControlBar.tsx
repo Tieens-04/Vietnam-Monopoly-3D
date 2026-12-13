@@ -75,7 +75,7 @@ function formatRtcStateLabel(state: RTCPeerConnectionState | 'new' | undefined):
   }
 }
 
-export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
+const VoiceControlBarInner: React.FC<VoiceControlBarProps> = ({
   voiceState,
   participants,
   myParticipantId,
@@ -903,3 +903,6 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({
     </div>
   );
 };
+
+export const VoiceControlBar = React.memo(VoiceControlBarInner);
+VoiceControlBar.displayName = 'VoiceControlBar';

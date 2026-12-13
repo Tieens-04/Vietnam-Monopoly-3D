@@ -32,6 +32,7 @@ import {
   getTokenSlotOffset,
   isPurchasableTile,
   TOTAL_TILES,
+  TURN_COUNTDOWN_SECONDS,
 } from '../game/rules';
 import {
   CurrencyStyleId,
@@ -82,7 +83,7 @@ import {
 import {
   emitAvatarMoodBurst,
   setAvatarOrbitSuspended,
-} from './PlayerAvatar3D';
+} from '../utils/avatarBridge';
 import {
   sampleDiceTrajectoryAt,
   simulateDeterministicDiceRoll,
@@ -102,9 +103,11 @@ import { createTreasurySystem } from '../three/treasurySystem';
 import {
   AnimationDirector,
   createAnimationDirector,
+} from '../three/animationDirector';
+import {
   readPrefersReducedMotion,
   subscribePrefersReducedMotion,
-} from '../three/animationDirector';
+} from '../utils/motionPrefs';
 import {
   AnimationCuePayload,
   AnimationEventDispatcher,
@@ -156,6 +159,7 @@ export interface MonopolyCanvasHandle {
     targetPlayerId: number
   ) => void;
   playTilePing: (tileIndex: number, colorHex: string, label: string) => void;
+  updateTurnClock: (seconds: number) => void;
 }
 
 interface MonopolyCanvasProps {
@@ -166,7 +170,7 @@ interface MonopolyCanvasProps {
   activePlayerId: number | null;
   boardModifiers: MatchBoardModifiers;
   matchMode?: MatchMode;
-  turnTimeLeft: number;
+  initialTurnTimeLeft?: number;
   turnCount?: number;
   activeSpeechText?: string | null;
   currencyStyle?: CurrencyStyleId;
@@ -395,7 +399,7 @@ export function resolveEffectiveTokenPlayers(
   return changed ? next : (players as PlayerState[]);
 }
 
-export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCanvasProps>(
+const MonopolyCanvasInner = React.forwardRef<MonopolyCanvasHandle, MonopolyCanvasProps>(
   (
     {
       players,
@@ -405,7 +409,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       activePlayerId,
       boardModifiers,
       matchMode = 'FFA',
-      turnTimeLeft,
+      initialTurnTimeLeft = TURN_COUNTDOWN_SECONDS,
       turnCount = 1,
       activeSpeechText = null,
       currencyStyle = 'mixed',
@@ -459,8 +463,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
     const matchModeRef = useRef<MatchMode>(matchMode);
     matchModeRef.current = matchMode;
 
-    const turnTimeLeftRef = useRef(turnTimeLeft);
-    turnTimeLeftRef.current = turnTimeLeft;
+    const turnTimeLeftRef = useRef(initialTurnTimeLeft);
 
     const turnCountRef = useRef(turnCount);
     turnCountRef.current = turnCount;
@@ -625,7 +628,6 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
       activePlayerId,
       players,
       debtPlayerId,
-      turnTimeLeft,
       turnCount,
       activeSpeechText,
     ]);
@@ -677,6 +679,14 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
     }, [activeTilePings]);
 
     useImperativeHandle(ref, () => ({
+      updateTurnClock: (seconds: number) => {
+        const next = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+        if (turnTimeLeftRef.current === next) return;
+        turnTimeLeftRef.current = next;
+        if (!isBoardOccludedRef.current) {
+          wakeRenderRef.current?.();
+        }
+      },
       resetCamera: () => {
         resetCameraActionRef.current?.();
         wakeRenderRef.current?.();
@@ -3954,4 +3964,7 @@ export const MonopolyCanvas = React.forwardRef<MonopolyCanvasHandle, MonopolyCan
   }
 );
 
+MonopolyCanvasInner.displayName = 'MonopolyCanvas';
+
+export const MonopolyCanvas = React.memo(MonopolyCanvasInner);
 MonopolyCanvas.displayName = 'MonopolyCanvas';

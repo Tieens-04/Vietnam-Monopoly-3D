@@ -3,9 +3,9 @@ import type { BoardTauntKind } from '../game/onlineTypes';
 import {
   readPrefersReducedMotion,
   subscribePrefersReducedMotion,
-} from '../three/animationDirector';
+} from '../utils/motionPrefs';
 import { getTaunt3DMeta, Taunt3DItemIcon } from './EmoteAndTaunt3D';
-import { emitAvatarMoodBurst } from './PlayerAvatar3D';
+import { emitAvatarMoodBurst } from '../utils/avatarBridge';
 
 export interface AvatarTauntFlight {
   id: number;

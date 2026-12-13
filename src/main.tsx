@@ -7,7 +7,7 @@ import '@fontsource/be-vietnam-pro/900.css';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
-import {waitForGameFonts} from './utils/fontLoader.ts';
+import {whenAllGameFontsLoaded} from './utils/fontLoader.ts';
 
 if (
   import.meta.env.PROD &&
@@ -20,6 +20,5 @@ if (
   });
 }
 
-void waitForGameFonts(4000).finally(() => {
-  createRoot(document.getElementById('root')!).render(<App />);
-});
+void whenAllGameFontsLoaded();
+createRoot(document.getElementById('root')!).render(<App />);

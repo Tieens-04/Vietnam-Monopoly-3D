@@ -39,7 +39,7 @@ import {
   ShopCosmeticPreview3D,
   type Shop3DPreviewSlot,
 } from './ShopCosmeticPreview3D';
-import { useDialogFocusTrap } from './TileModalAndDialogs';
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 
 export interface AccountShopModalProps {
   accountSession: ReturnType<typeof useAccountSession>;
